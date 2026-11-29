@@ -468,3 +468,54 @@ test("refilling a closing plan preserves missing ends at an ancestor and later s
   );
   assert.equal(elements.at(-1)?.text, "<x-tail></x-tail>");
 });
+
+test("legacy named references followed by a letter or equals sign stay literal only in the attribute", () => {
+  const spelling = "&notit; &not= &notin;";
+  const source = `<!doctype html><p title="${spelling}">${spelling}</p>`;
+  const root = createParser().parse(source).rootNode;
+  assert.ok(!root.hasError);
+  const value = root.descendantsOfType("attribute_value")[0];
+  assert.deepEqual(
+    value.descendantsOfType("character_reference").map((node) => node.text),
+    ["&notin;"],
+  );
+  const paragraph = root.descendantsOfType("element")[0];
+  const references = paragraph.namedChildren.filter(
+    (node) => node.type === "character_reference",
+  );
+  assert.deepEqual(
+    references.map((node) => node.text),
+    ["&not", "&not", "&notin;"],
+  );
+  assert.deepEqual(
+    references.map(
+      (node) => node.descendantsOfType("missing_reference_semicolon").length,
+    ),
+    [1, 1, 0],
+  );
+});
+
+test("only the first encoding attribute controls HTML integration inside MathML", () => {
+  for (const [first, duplicate, integrates] of [
+    ["text&sol;html", "text/xml", true],
+    ["text/xml", "text&sol;html", false],
+  ]) {
+    const source =
+      `<!doctype html><math><annotation-xml encoding="${first}" ENCODING="${duplicate}">` +
+      "<image/></annotation-xml></math><image>";
+    const root = createParser().parse(source).rootNode;
+    assert.ok(!root.hasError);
+    assert.deepEqual(
+      root.descendantsOfType("duplicate_attribute").map((node) => node.text),
+      ["ENCODING"],
+    );
+    const inside = source.indexOf("<image") + 1;
+    const outside = source.lastIndexOf("<image") + 1;
+    assert.deepEqual(
+      root
+        .descendantsOfType("unexpected_image_start_tag")
+        .map((node) => node.startIndex),
+      integrates ? [inside, outside] : [outside],
+    );
+  }
+});
