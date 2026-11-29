@@ -1,0 +1,728 @@
+==================
+Omitted list-item end tags preserve two siblings
+==================
+<!doctype html><body><ul><li>A<li>B</ul>
+---
+
+(document
+  (doctype
+    name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (element
+      start_tag: (start_tag
+        name: (tag_name))
+      (element
+        start_tag: (start_tag
+          name: (tag_name))
+        (element
+          start_tag: (start_tag
+            name: (tag_name))
+          (text))
+        (element
+          start_tag: (start_tag
+            name: (tag_name))
+          (text))
+        end_tag: (end_tag
+          name: (tag_name))))))
+
+==================
+An ancestor end tag preserves the inner element
+==================
+<!doctype html><body><div><span>text</div>
+---
+
+(document
+  (doctype
+    name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (element
+      start_tag: (start_tag
+        name: (tag_name))
+      (element
+        start_tag: (start_tag
+          name: (tag_name))
+        (element
+          start_tag: (start_tag
+            name: (tag_name))
+          (text)
+          issue: (syntax_issue
+            (invalid_syntax
+              (missing_end_tag))))
+        end_tag: (end_tag
+          name: (tag_name))))))
+
+==================
+Foreign self-closing child has no end tag
+==================
+<!doctype html><body><svg><path/></svg>
+---
+
+(document
+  (doctype
+    name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (element
+      start_tag: (start_tag
+        name: (tag_name))
+      (element
+        start_tag: (start_tag
+          name: (tag_name))
+        (element
+          start_tag: (start_tag
+            name: (tag_name)))
+        end_tag: (end_tag
+          name: (tag_name))))))
+
+==================
+A legacy HTML image start tag keeps its spelling, attributes and void boundary
+==================
+<!doctype html><IMAGE src=x><p>y</p>
+---
+
+(document
+  (doctype name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (implied_body
+      (element
+        start_tag: (start_tag
+          name: (tag_name
+            issue: (syntax_issue (invalid_syntax (unexpected_image_start_tag (tag_name_text)))))
+          (attribute name: (attribute_name) value: (attribute_value (attribute_text)))))
+      (element
+        start_tag: (start_tag name: (tag_name))
+        (text)
+        end_tag: (end_tag name: (tag_name))))))
+
+==================
+A template keeps an out-of-scope div end tag inside its span
+==================
+<!doctype html><div><template><span></div>x</span></template></div>
+---
+
+(document
+  (doctype name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (implied_body
+      (element
+        start_tag: (start_tag name: (tag_name))
+        (element
+          start_tag: (start_tag name: (tag_name))
+          (element
+            start_tag: (start_tag name: (tag_name))
+            issue: (syntax_issue (invalid_syntax (unexpected_end_tag (end_tag name: (tag_name)))))
+            (text)
+            end_tag: (end_tag name: (tag_name)))
+          end_tag: (end_tag name: (tag_name)))
+        end_tag: (end_tag name: (tag_name))))))
+
+==================
+A section blocks a generic end tag and permits a div end tag
+==================
+<!doctype html><x-a><section></x-a></section></x-a><div><section></div>
+---
+
+(document
+  (doctype name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (implied_body
+      (element
+        start_tag: (start_tag name: (tag_name))
+        (element
+          start_tag: (start_tag name: (tag_name))
+          issue: (syntax_issue (invalid_syntax (unexpected_end_tag (end_tag name: (tag_name)))))
+          end_tag: (end_tag name: (tag_name)))
+        end_tag: (end_tag name: (tag_name)))
+      (element
+        start_tag: (start_tag name: (tag_name))
+        (element
+          start_tag: (start_tag name: (tag_name))
+          issue: (syntax_issue (invalid_syntax (missing_end_tag))))
+        end_tag: (end_tag name: (tag_name))))))
+
+==================
+An unexpected end tag stays between its neighboring text
+==================
+<!doctype html><div>a</b>b</div>
+---
+
+(document
+  (doctype
+    name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (implied_body
+      (element
+        start_tag: (start_tag
+          name: (tag_name))
+        (text)
+        issue: (syntax_issue
+          (invalid_syntax
+            (unexpected_end_tag
+              (end_tag
+                name: (tag_name)))))
+        (text)
+        end_tag: (end_tag
+          name: (tag_name))))))
+
+==================
+Unknown end tag preserves text and the matching custom end tag
+==================
+<!doctype html><x-a>a</other>b</x-a>
+---
+
+(document
+  (doctype
+    name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (implied_body
+      (element
+        start_tag: (start_tag
+          name: (tag_name))
+        (text)
+        issue: (syntax_issue
+          (invalid_syntax
+            (unexpected_end_tag
+              (end_tag
+                name: (tag_name)))))
+        (text)
+        end_tag: (end_tag
+          name: (tag_name))))))
+
+==================
+A custom ancestor end tag closes the unterminated child
+==================
+<!doctype html><x-a><x-b>X</x-a>
+---
+
+(document
+  (doctype
+    name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (implied_body
+      (element
+        start_tag: (start_tag
+          name: (tag_name))
+        (element
+          start_tag: (start_tag
+            name: (tag_name))
+          (text)
+          issue: (syntax_issue
+            (invalid_syntax
+              (missing_end_tag))))
+        end_tag: (end_tag
+          name: (tag_name))))))
+
+==================
+Crossing formatting tags preserve written source order
+==================
+<!doctype html><b><i>x</b>y</i>
+---
+
+(document
+  (doctype
+    name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (implied_body
+      (element
+        start_tag: (start_tag
+          name: (tag_name))
+        (element
+          start_tag: (start_tag
+            name: (tag_name))
+          (text)
+          issue: (syntax_issue
+            (invalid_syntax
+              (missing_end_tag))))
+        end_tag: (end_tag
+          name: (tag_name)))
+      (text)
+      issue: (syntax_issue
+        (invalid_syntax
+          (unexpected_end_tag
+            (end_tag
+              name: (tag_name))))))))
+
+==================
+MathML text children switch to HTML while mglyph stays foreign
+==================
+<!doctype html><math><mi><mglyph/><br></mi></math>
+---
+
+(document
+  (doctype
+    name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (implied_body
+      (element
+        start_tag: (start_tag
+          name: (tag_name))
+        (element
+          start_tag: (start_tag
+            name: (tag_name))
+          (element
+            start_tag: (start_tag
+              name: (tag_name)))
+          (element
+            start_tag: (start_tag
+              name: (tag_name)))
+          end_tag: (end_tag
+            name: (tag_name)))
+        end_tag: (end_tag
+          name: (tag_name))))))
+
+==================
+Annotation encoding decodes character references before entering HTML
+==================
+<!doctype html><math><annotation-xml encoding=TEXT&sol;HTML><br></annotation-xml></math>
+---
+
+(document
+  (doctype
+    name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (implied_body
+      (element
+        start_tag: (start_tag
+          name: (tag_name))
+        (element
+          start_tag: (start_tag
+            name: (tag_name)
+            (attribute
+              name: (attribute_name)
+              value: (attribute_value
+                (attribute_text)
+                (character_reference
+                  name: (reference_name))
+                (attribute_text))))
+          (element
+            start_tag: (start_tag
+              name: (tag_name)))
+          end_tag: (end_tag
+            name: (tag_name)))
+        end_tag: (end_tag
+          name: (tag_name))))))
+
+==================
+HTML breakout from SVG preserves missing end tags
+==================
+<!doctype html><svg><g><p>x
+---
+
+(document
+  (doctype
+    name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (implied_body
+      (element
+        start_tag: (start_tag
+          name: (tag_name))
+        (element
+          start_tag: (start_tag
+            name: (tag_name))
+          issue: (syntax_issue
+            (invalid_syntax
+              (missing_end_tag))))
+        issue: (syntax_issue
+          (invalid_syntax
+            (missing_end_tag))))
+      (element
+        start_tag: (start_tag
+          name: (tag_name))
+        (text)))))
+
+==================
+A second body tag retains its attributes without opening a new body
+==================
+<!doctype html><body>A<body id=x>B</body>
+---
+
+(document
+  (doctype
+    name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (element
+      start_tag: (start_tag
+        name: (tag_name))
+      (text)
+      issue: (syntax_issue
+        (invalid_syntax
+          (unexpected_start_tag
+            (start_tag
+              name: (tag_name)
+              (attribute
+                name: (attribute_name)
+                value: (attribute_value
+                  (attribute_text)))))))
+      (text)
+      end_tag: (end_tag
+        name: (tag_name)))))
+
+==================
+Options and option groups close before their next sibling
+==================
+<!doctype html><select><optgroup><option>A<option>B<optgroup><option>C</select>
+---
+
+(document
+  (doctype
+    name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (implied_body
+      (element
+        start_tag: (start_tag
+          name: (tag_name))
+        (element
+          start_tag: (start_tag
+            name: (tag_name))
+          (element
+            start_tag: (start_tag
+              name: (tag_name))
+            (text))
+          (element
+            start_tag: (start_tag
+              name: (tag_name))
+            (text)))
+        (element
+          start_tag: (start_tag
+            name: (tag_name))
+          (element
+            start_tag: (start_tag
+              name: (tag_name))
+            (text)))
+        end_tag: (end_tag
+          name: (tag_name))))))
+
+==================
+Table rows in a head template retain their source parent
+==================
+<!doctype html><template><tr><td>x</template><p>y
+---
+
+(document
+  (doctype
+    name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head
+      (element
+        start_tag: (start_tag
+          name: (tag_name))
+        (element
+          start_tag: (start_tag
+            name: (tag_name))
+          (element
+            start_tag: (start_tag
+              name: (tag_name))
+            (text)))
+        end_tag: (end_tag
+          name: (tag_name))))
+    body: (implied_body
+      (element
+        start_tag: (start_tag
+          name: (tag_name))
+        (text)))))
+
+==================
+Disabled scripting retains markup in body noscript
+==================
+<!doctype html><body><noscript><b>x</b></noscript>
+---
+
+(document
+  (doctype
+    name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (element
+      start_tag: (start_tag
+        name: (tag_name))
+      (element
+        start_tag: (start_tag
+          name: (tag_name))
+        (element
+          start_tag: (start_tag
+            name: (tag_name))
+          (text)
+          end_tag: (end_tag
+            name: (tag_name)))
+        end_tag: (end_tag
+          name: (tag_name))))))
+
+==================
+A paragraph blocks its custom parent's end tag and needs its own end at EOF
+==================
+<!doctype html><x-card><p>x</x-card>
+---
+
+(document
+  (doctype name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (implied_body
+      (element
+        start_tag: (start_tag name: (tag_name))
+        (element
+          start_tag: (start_tag name: (tag_name))
+          (text)
+          issue: (syntax_issue (invalid_syntax (unexpected_end_tag (end_tag name: (tag_name)))))
+          issue: (syntax_issue (incomplete_syntax (missing_end_tag))))
+        issue: (syntax_issue (incomplete_syntax (missing_end_tag)))))))
+
+==================
+Consecutive headings preserve the missing end before the next heading
+==================
+<!doctype html><h1>A<h2>B</h2>
+---
+
+(document
+  (doctype
+    name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (implied_body
+      (element
+        start_tag: (start_tag
+          name: (tag_name))
+        (text)
+        issue: (syntax_issue
+          (invalid_syntax
+            (missing_end_tag))))
+      (element
+        start_tag: (start_tag
+          name: (tag_name))
+        (text)
+        end_tag: (end_tag
+          name: (tag_name))))))
+
+==================
+Each description list owns its own terms and definitions
+==================
+<!doctype html><dl><dt>A<dd><dl><dt>B<dd>C</dl></dl>
+---
+
+(document
+  (doctype
+    name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (implied_body
+      (element
+        start_tag: (start_tag
+          name: (tag_name))
+        (element
+          start_tag: (start_tag
+            name: (tag_name))
+          (text))
+        (element
+          start_tag: (start_tag
+            name: (tag_name))
+          (element
+            start_tag: (start_tag
+              name: (tag_name))
+            (element
+              start_tag: (start_tag
+                name: (tag_name))
+              (text))
+            (element
+              start_tag: (start_tag
+                name: (tag_name))
+              (text))
+            end_tag: (end_tag
+              name: (tag_name))))
+        end_tag: (end_tag
+          name: (tag_name))))))
+
+==================
+A nested menu owns its items and the last paragraph ends with its item
+==================
+<!doctype html><ul><li><menu><li><p>A<li>B</menu><li>C</ul>
+---
+
+(document
+  (doctype
+    name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (implied_body
+      (element
+        start_tag: (start_tag
+          name: (tag_name))
+        (element
+          start_tag: (start_tag
+            name: (tag_name))
+          (element
+            start_tag: (start_tag
+              name: (tag_name))
+            (element
+              start_tag: (start_tag
+                name: (tag_name))
+              (element
+                start_tag: (start_tag
+                  name: (tag_name))
+                (text)))
+            (element
+              start_tag: (start_tag
+                name: (tag_name))
+              (text))
+            end_tag: (end_tag
+              name: (tag_name))))
+        (element
+          start_tag: (start_tag
+            name: (tag_name))
+          (text))
+        end_tag: (end_tag
+          name: (tag_name))))))
+
+==================
+A list item following a paragraph in the same parent requires the paragraph end
+==================
+<!doctype html><div><p>A<li>B</li></div>
+---
+
+(document
+  (doctype
+    name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (implied_body
+      (element
+        start_tag: (start_tag
+          name: (tag_name))
+        (element
+          start_tag: (start_tag
+            name: (tag_name))
+          (text)
+          issue: (syntax_issue
+            (invalid_syntax
+              (missing_end_tag))))
+        (element
+          start_tag: (start_tag
+            name: (tag_name))
+          (text)
+          end_tag: (end_tag
+            name: (tag_name)))
+        end_tag: (end_tag
+          name: (tag_name))))))
+
+==================
+Ordinary HTML and foreign integration parents have different paragraph endings
+==================
+<!doctype html><div><xĭ><p>A</div><svg><foreignObject><p>B
+---
+
+(document
+  (doctype name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (implied_body
+      (element
+        start_tag: (start_tag name: (tag_name))
+        (element
+          start_tag: (start_tag name: (tag_name))
+          (element start_tag: (start_tag name: (tag_name)) (text))
+          issue: (syntax_issue (invalid_syntax (missing_end_tag))))
+        end_tag: (end_tag name: (tag_name)))
+      (element
+        start_tag: (start_tag name: (tag_name))
+        (element
+          start_tag: (start_tag name: (tag_name))
+          (element
+            start_tag: (start_tag name: (tag_name))
+            (text)
+            issue: (syntax_issue (incomplete_syntax (missing_end_tag))))
+          issue: (syntax_issue (incomplete_syntax (missing_end_tag))))
+        issue: (syntax_issue (incomplete_syntax (missing_end_tag)))))))
+
+==================
+A reserved custom element name permits its paragraph to end at EOF
+==================
+<!doctype html><font-face><p>A</font-face>
+---
+
+(document
+  (doctype name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (implied_body
+      (element
+        start_tag: (start_tag name: (tag_name))
+        (element
+          start_tag: (start_tag name: (tag_name))
+          (text)
+          issue: (syntax_issue (invalid_syntax (unexpected_end_tag (end_tag name: (tag_name))))))
+        issue: (syntax_issue (incomplete_syntax (missing_end_tag)))))))
+
+==================
+An input ends the select after the optional children have closed
+==================
+<!doctype html><select><optgroup><option>A<input>
+---
+
+(document
+  (doctype name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (implied_body
+      (element
+        start_tag: (start_tag name: (tag_name))
+        (element
+          start_tag: (start_tag name: (tag_name))
+          (element start_tag: (start_tag name: (tag_name)) (text)))
+        issue: (syntax_issue (invalid_syntax (missing_end_tag))))
+      (element start_tag: (start_tag name: (tag_name))))))
+
+==================
+An ancestor dd end cannot substitute for a following dd start
+==================
+<!doctype html><dd><dl><dt>x</dd>
+---
+
+(document
+  (doctype name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (implied_body
+      (element
+        start_tag: (start_tag name: (tag_name))
+        (element
+          start_tag: (start_tag name: (tag_name))
+          (element
+            start_tag: (start_tag name: (tag_name))
+            (text)
+            issue: (syntax_issue (invalid_syntax (missing_end_tag))))
+          issue: (syntax_issue (invalid_syntax (missing_end_tag))))
+        end_tag: (end_tag name: (tag_name))))))
+
+==================
+A misplaced doctype and ignored HTML tag preserve their foreign owners
+==================
+<!doctype html><svg><!doctype html><foreignObject><col/><br></foreignObject></svg>
+---
+
+(document
+  (doctype name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (implied_body
+      (element
+        start_tag: (start_tag name: (tag_name))
+        issue: (syntax_issue (invalid_syntax (misplaced_doctype (doctype name: (doctype_name)))))
+        (element
+          start_tag: (start_tag name: (tag_name))
+          issue: (syntax_issue (invalid_syntax (unexpected_start_tag (start_tag name: (tag_name)))))
+          (element start_tag: (start_tag name: (tag_name)))
+          end_tag: (end_tag name: (tag_name)))
+        end_tag: (end_tag name: (tag_name))))))

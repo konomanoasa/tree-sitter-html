@@ -1,0 +1,205 @@
+==================
+Repeated attribute names retain both values
+==================
+<!doctype html><body><div id=a ID=b></DIV>
+---
+
+(document
+  (doctype
+    name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (element
+      start_tag: (start_tag
+        name: (tag_name))
+      (element
+        start_tag: (start_tag
+          name: (tag_name)
+          (attribute
+            name: (attribute_name)
+            value: (attribute_value
+              (attribute_text)))
+          (attribute
+            issue: (syntax_issue
+              (invalid_syntax
+                (duplicate_attribute
+                  (attribute_name))))
+            value: (attribute_value
+              (attribute_text))))
+        end_tag: (end_tag
+          name: (tag_name))))))
+
+==================
+EOF in a quoted value keeps the attribute and its text
+==================
+<!doctype html><body><div title="x
+---
+
+(document
+  (doctype
+    name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (element
+      start_tag: (start_tag
+        name: (tag_name))
+      (element
+        start_tag: (start_tag
+          name: (tag_name)
+          (attribute
+            name: (attribute_name)
+            value: (attribute_value
+              (attribute_text)
+              issue: (syntax_issue
+                (incomplete_syntax
+                  (missing_attribute_quote)))))
+          issue: (syntax_issue
+            (incomplete_syntax
+              (missing_tag_close))))
+        issue: (syntax_issue
+          (incomplete_syntax
+            (missing_end_tag)))))))
+
+==================
+Adjacent quoted attributes retain the missing separator position
+==================
+<!doctype html><body><img a=""b=x>
+---
+
+(document
+  (doctype
+    name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (element
+      start_tag: (start_tag
+        name: (tag_name))
+      (element
+        start_tag: (start_tag
+          name: (tag_name)
+          (attribute
+            name: (attribute_name)
+            value: (attribute_value))
+          (attribute
+            issue: (syntax_issue
+              (invalid_syntax
+                (missing_whitespace_between_attributes)))
+            name: (attribute_name)
+            value: (attribute_value
+              (attribute_text))))))))
+
+==================
+A stray solidus preserves both attributes and their duplicate relation
+==================
+<!doctype html><img id=1 / id=2>
+---
+
+(document
+  (doctype
+    name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (implied_body
+      (element
+        start_tag: (start_tag
+          name: (tag_name)
+          (attribute
+            name: (attribute_name)
+            value: (attribute_value
+              (attribute_text)))
+          issue: (syntax_issue
+            (invalid_syntax
+              (unexpected_solidus_in_tag
+                (solidus))))
+          (attribute
+            issue: (syntax_issue
+              (invalid_syntax
+                (duplicate_attribute
+                  (attribute_name))))
+            value: (attribute_value
+              (attribute_text))))))))
+
+==================
+Matching end tags retain adjacent and duplicate attributes and a stray solidus
+==================
+<!doctype html><div>A</div/id="a"ID=b />B
+---
+
+(document
+  (doctype
+    name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (implied_body
+      (element
+        start_tag: (start_tag
+          name: (tag_name))
+        (text)
+        end_tag: (end_tag
+          name: (tag_name)
+          issue: (syntax_issue
+            (invalid_syntax
+              (unexpected_solidus_in_tag
+                (solidus))))
+          issue: (syntax_issue
+            (invalid_syntax
+              (end_tag_with_attributes
+                (attribute
+                  name: (attribute_name)
+                  value: (attribute_value
+                    (attribute_text))))))
+          issue: (syntax_issue
+            (invalid_syntax
+              (end_tag_with_attributes
+                (attribute
+                  issue: (syntax_issue
+                    (invalid_syntax
+                      (missing_whitespace_between_attributes)))
+                  issue: (syntax_issue
+                    (invalid_syntax
+                      (duplicate_attribute
+                        (attribute_name))))
+                  value: (attribute_value
+                    (attribute_text))))))
+          issue: (syntax_issue
+            (invalid_syntax
+              (end_tag_with_trailing_solidus
+                (solidus))))))
+      (text))))
+
+==================
+A solidus adjoining an unquoted value is text and a separated solidus closes the tag
+:cst
+==================
+<!doctype html><img src=x/><img src=x />
+---
+
+0:0  - 0:40   document
+0:0  - 0:15     doctype
+0:0  - 0:9        "<!DOCTYPE"
+0:10 - 0:14       name: doctype_name `html`
+0:14 - 0:15       ">"
+0:15 - 0:40     document_element: implied_html
+0:15 - 0:15       head: implied_head
+0:15 - 0:40       body: implied_body
+0:15 - 0:27         element
+0:15 - 0:27           start_tag: start_tag
+0:15 - 0:16             "<"
+0:16 - 0:19             name: tag_name `img`
+0:20 - 0:26             attribute
+0:20 - 0:23               name: attribute_name `src`
+0:23 - 0:24               "="
+0:24 - 0:26               value: attribute_value
+0:24 - 0:26                 attribute_text `x/`
+0:26 - 0:27             ">"
+0:27 - 0:40         element
+0:27 - 0:40           start_tag: start_tag
+0:27 - 0:28             "<"
+0:28 - 0:31             name: tag_name `img`
+0:32 - 0:37             attribute
+0:32 - 0:35               name: attribute_name `src`
+0:35 - 0:36               "="
+0:36 - 0:37               value: attribute_value
+0:36 - 0:37                 attribute_text `x`
+0:38 - 0:39             "/"
+0:39 - 0:40             ">"

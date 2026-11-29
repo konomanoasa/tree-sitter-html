@@ -1,0 +1,293 @@
+==================
+An extra hyphen belongs to the comment text
+==================
+<!doctype html><body><!--x--->
+---
+
+(document
+  (doctype
+    name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (element
+      start_tag: (start_tag
+        name: (tag_name))
+      (comment
+        (comment_text)))))
+
+==================
+A nested comment opener stays inside the outer comment
+==================
+<!doctype html><body><!--x<!--y-->
+---
+
+(document
+  (doctype
+    name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (element
+      start_tag: (start_tag
+        name: (tag_name))
+      (comment
+        (comment_text)
+        issue: (syntax_issue
+          (invalid_syntax
+            (nested_comment
+              (comment_marker))))
+        (comment_text)))))
+
+==================
+Script double escaping preserves the first matching end tag as text
+==================
+<!doctype html><body><script><!--<script></script>--></script>
+---
+
+(document
+  (doctype
+    name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (element
+      start_tag: (start_tag
+        name: (tag_name))
+      (element
+        start_tag: (start_tag
+          name: (tag_name))
+        (text)
+        end_tag: (end_tag
+          name: (tag_name))))))
+
+==================
+A processing instruction retains its target and data
+==================
+<!doctype html><body><?build target?>
+---
+
+(document
+  (doctype
+    name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (element
+      start_tag: (start_tag
+        name: (tag_name))
+      (processing_instruction
+        target: (processing_target)
+        data: (processing_data)))))
+
+==================
+A reserved processing target produces a bogus comment
+==================
+<?xml version="1"?>
+---
+
+(document
+  (bogus_comment
+    issue: (syntax_issue
+      (invalid_syntax
+        (disallowed_processing_instruction_target
+          (processing_target))))
+    (comment_text))
+  issue: (syntax_issue
+    (incomplete_syntax
+      (missing_doctype)))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (implied_body)))
+
+==================
+A legacy-compatible system identifier retains its quoted contents
+==================
+<!DOCTYPE HTML SYSTEM "about:legacy-compat">
+---
+
+(document
+  (doctype
+    name: (doctype_name)
+    (doctype_keyword)
+    system_identifier: (doctype_identifier
+      (doctype_identifier_text)))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (implied_body)))
+
+==================
+An abruptly closed identifier ends before the following body element
+==================
+<!doctype html SYSTEM "open><p>x
+---
+
+(document
+  (doctype
+    name: (doctype_name)
+    (doctype_keyword)
+    system_identifier: (doctype_identifier
+      (doctype_identifier_text)
+      issue: (syntax_issue
+        (invalid_syntax
+          (missing_doctype_identifier_quote)))))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (implied_body
+      (element
+        start_tag: (start_tag
+          name: (tag_name))
+        (text)))))
+
+==================
+An empty end tag between words keeps its written delimiter
+==================
+<!doctype html><p>a</>b
+---
+
+(document
+  (doctype
+    name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (implied_body
+      (element
+        start_tag: (start_tag
+          name: (tag_name))
+        (text)
+        issue: (syntax_issue
+          (invalid_syntax
+            (missing_end_tag_name
+              (tag_open))))
+        (text)))))
+
+==================
+A nonconforming system identifier retains its quoted source
+==================
+<!doctype html SYSTEM 'elsewhere'>
+---
+
+(document
+  (doctype
+    name: (doctype_name)
+    (doctype_keyword)
+    issue: (syntax_issue
+      (invalid_syntax
+        (nonconforming_doctype_system_identifier
+          system_identifier: (doctype_identifier
+            (doctype_identifier_text))))))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (implied_body)))
+
+==================
+A processing instruction opener at EOF has two repairable omissions
+==================
+<?
+---
+
+(document
+  (processing_instruction
+    issue: (syntax_issue
+      (incomplete_syntax
+        (missing_processing_target)))
+    issue: (syntax_issue
+      (incomplete_syntax
+        (missing_processing_instruction_close))))
+  issue: (syntax_issue
+    (incomplete_syntax
+      (missing_doctype)))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (implied_body)))
+
+==================
+A nested comment opener shares its hyphen run with the real closing delimiter
+==================
+<!doctype html><!--x<!---><p>y
+---
+
+(document
+  (doctype
+    name: (doctype_name))
+  (comment
+    (comment_text)
+    issue: (syntax_issue
+      (invalid_syntax
+        (nested_comment
+          (comment_marker)))))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (implied_body
+      (element
+        start_tag: (start_tag
+          name: (tag_name))
+        (text)))))
+
+==================
+Closing a script escape immediately leaves the following paragraph outside the script
+==================
+<!doctype html><script><!--><script></script><p>X</p>
+---
+
+(document
+  (doctype
+    name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head
+      (element
+        start_tag: (start_tag
+          name: (tag_name))
+        (text)
+        end_tag: (end_tag
+          name: (tag_name))))
+    body: (implied_body
+      (element
+        start_tag: (start_tag
+          name: (tag_name))
+        (text)
+        end_tag: (end_tag
+          name: (tag_name))))))
+
+==================
+A failed declaration prefix cannot start a second markup keyword
+==================
+<!doctype html><!-doctype><!d[CDATA[><br>
+---
+
+(document
+  (doctype name: (doctype_name))
+  (bogus_comment
+    issue: (syntax_issue (invalid_syntax (incorrectly_opened_comment (declaration_open))))
+    (comment_text))
+  (bogus_comment
+    issue: (syntax_issue (invalid_syntax (incorrectly_opened_comment (declaration_open))))
+    (comment_text))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (implied_body (element start_tag: (start_tag name: (tag_name))))))
+
+==================
+An overlapping incorrect comment close leaves the next element outside
+==================
+<!doctype html><!--x<!--!><br>
+---
+
+(document
+  (doctype name: (doctype_name))
+  (comment
+    (comment_text)
+    issue: (syntax_issue (invalid_syntax (nested_comment (comment_marker))))
+    issue: (syntax_issue (invalid_syntax (incorrectly_closed_comment (comment_end)))))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (implied_body (element start_tag: (start_tag name: (tag_name))))))
+
+==================
+A processing target that can still be extended at EOF stays repairable
+==================
+<?xml
+---
+
+(document
+  (processing_instruction
+    target: (processing_target)
+    issue: (syntax_issue (incomplete_syntax (missing_processing_instruction_close))))
+  issue: (syntax_issue (incomplete_syntax (missing_doctype)))
+  document_element: (implied_html head: (implied_head) body: (implied_body)))

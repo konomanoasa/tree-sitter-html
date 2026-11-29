@@ -1,0 +1,54 @@
+==================
+Omitted list endings and the duplicate attribute preserve byte ranges
+:cst
+==================
+<!doctype html><ul><li>A<li>B</ul><img id=a ID=b>
+---
+
+0:0  - 0:49   document
+0:0  - 0:15     doctype
+0:0  - 0:9        "<!DOCTYPE"
+0:10 - 0:14       name: doctype_name `html`
+0:14 - 0:15       ">"
+0:15 - 0:49     document_element: implied_html
+0:15 - 0:15       head: implied_head
+0:15 - 0:49       body: implied_body
+0:15 - 0:34         element
+0:15 - 0:19           start_tag: start_tag
+0:15 - 0:16             "<"
+0:16 - 0:18             name: tag_name `ul`
+0:18 - 0:19             ">"
+0:19 - 0:24           element
+0:19 - 0:23             start_tag: start_tag
+0:19 - 0:20               "<"
+0:20 - 0:22               name: tag_name `li`
+0:22 - 0:23               ">"
+0:23 - 0:24             text `A`
+0:24 - 0:29           element
+0:24 - 0:28             start_tag: start_tag
+0:24 - 0:25               "<"
+0:25 - 0:27               name: tag_name `li`
+0:27 - 0:28               ">"
+0:28 - 0:29             text `B`
+0:29 - 0:34           end_tag: end_tag
+0:29 - 0:31             "</"
+0:31 - 0:33             name: tag_name `ul`
+0:33 - 0:34             ">"
+0:34 - 0:49         element
+0:34 - 0:49           start_tag: start_tag
+0:34 - 0:35             "<"
+0:35 - 0:38             name: tag_name `img`
+0:39 - 0:43             attribute
+0:39 - 0:41               name: attribute_name `id`
+0:41 - 0:42               "="
+0:42 - 0:43               value: attribute_value
+0:42 - 0:43                 attribute_text `a`
+0:44 - 0:48             attribute
+0:44 - 0:46               issue: syntax_issue
+0:44 - 0:46                 invalid_syntax
+0:44 - 0:46                   duplicate_attribute
+0:44 - 0:46                     attribute_name `ID`
+0:46 - 0:47               "="
+0:47 - 0:48               value: attribute_value
+0:47 - 0:48                 attribute_text `b`
+0:48 - 0:49             ">"

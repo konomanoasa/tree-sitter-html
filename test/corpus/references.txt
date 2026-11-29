@@ -1,0 +1,101 @@
+==================
+RCDATA recognizes named references and RAWTEXT retains their spelling
+==================
+<!doctype html><body><textarea>&amp;</textarea><style>&amp;</style>
+---
+
+(document
+  (doctype
+    name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (element
+      start_tag: (start_tag
+        name: (tag_name))
+      (element
+        start_tag: (start_tag
+          name: (tag_name))
+        (character_reference
+          name: (reference_name))
+        end_tag: (end_tag
+          name: (tag_name)))
+      (element
+        start_tag: (start_tag
+          name: (tag_name))
+        (text)
+        end_tag: (end_tag
+          name: (tag_name))))))
+
+==================
+Unknown names and surrogate numeric references keep their source
+==================
+<!doctype html><body>&unknown;&#xD800;
+---
+
+(document
+  (doctype
+    name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (element
+      start_tag: (start_tag
+        name: (tag_name))
+      (character_reference
+        issue: (syntax_issue
+          (invalid_syntax
+            (unknown_named_character_reference
+              (reference_name)))))
+      (character_reference
+        issue: (syntax_issue
+          (invalid_syntax
+            (surrogate_character_reference
+              (reference_digits))))))))
+
+==================
+An ambiguous ampersand inside an attribute stays literal
+==================
+<!doctype html><body><img alt="&ampx">
+---
+
+(document
+  (doctype
+    name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (element
+      start_tag: (start_tag
+        name: (tag_name))
+      (element
+        start_tag: (start_tag
+          name: (tag_name)
+          (attribute
+            name: (attribute_name)
+            value: (attribute_value
+              (attribute_text)
+              (attribute_text))))))))
+
+==================
+Whitespace references preserve document sections and the open column group
+==================
+&Tab;<!doctype html><head>&#32;<meta></head>&NewLine;<body><table><colgroup>&#x9;<col></table>
+---
+
+(document
+  (character_reference name: (reference_name))
+  (doctype name: (doctype_name))
+  document_element: (implied_html
+    head: (element
+      start_tag: (start_tag name: (tag_name))
+      (character_reference digits: (reference_digits))
+      (element start_tag: (start_tag name: (tag_name)))
+      end_tag: (end_tag name: (tag_name)))
+    (character_reference name: (reference_name))
+    body: (element
+      start_tag: (start_tag name: (tag_name))
+      (element
+        start_tag: (start_tag name: (tag_name))
+        (element
+          start_tag: (start_tag name: (tag_name))
+          (character_reference digits: (reference_digits))
+          (element start_tag: (start_tag name: (tag_name))))
+        end_tag: (end_tag name: (tag_name))))))
