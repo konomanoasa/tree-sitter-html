@@ -1420,7 +1420,27 @@
       "required": true,
       "types": [
         {
+          "type": "control_character_reference",
+          "named": true
+        },
+        {
+          "type": "duplicate_attribute",
+          "named": true
+        },
+        {
           "type": "eof_before_tag_name",
+          "named": true
+        },
+        {
+          "type": "incorrectly_opened_comment",
+          "named": true
+        },
+        {
+          "type": "invalid_doctype_name",
+          "named": true
+        },
+        {
+          "type": "invalid_sequence_after_doctype_name",
           "named": true
         },
         {
@@ -1477,6 +1497,18 @@
         },
         {
           "type": "missing_tag_close",
+          "named": true
+        },
+        {
+          "type": "noncharacter_character_reference",
+          "named": true
+        },
+        {
+          "type": "null_character_reference",
+          "named": true
+        },
+        {
+          "type": "surrogate_character_reference",
           "named": true
         }
       ]

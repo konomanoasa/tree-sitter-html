@@ -9,6 +9,7 @@ const rawTags = tags.filter((tag) =>
 const kinds = [
   "normal",
   "table",
+  "template",
   "frameset",
   "heading",
   "table_form",
@@ -31,6 +32,23 @@ const foreignKinds = [
 ];
 const impliedKinds = ["html", "head", "body", "tbody", "colgroup", "tr"];
 const digits = Array.from({ length: 4 }, (_, index) => index);
+const numericIssues = {
+  ref_null: "null_character_reference",
+  ref_surrogate: "surrogate_character_reference",
+  ref_large: "character_reference_outside_unicode_range",
+  ref_noncharacter: "noncharacter_character_reference",
+  ref_control: "control_character_reference",
+};
+const numericProblems = {};
+for (const [key, reason] of Object.entries(numericIssues)) {
+  numericProblems[key] = ["invalid_syntax", reason, "reference_digits"];
+  if (key !== "ref_large")
+    numericProblems[`${key}_prefix`] = [
+      "incomplete_syntax",
+      reason,
+      "reference_digits",
+    ];
+}
 
 const problems = {
   frameset_text: ["invalid_syntax", "misplaced_frameset_text", "text"],
@@ -52,8 +70,18 @@ const problems = {
     "tag_open",
   ],
   invalid_doctype: ["invalid_syntax", "invalid_doctype_name", "doctype_name"],
+  doctype_name_prefix: [
+    "incomplete_syntax",
+    "invalid_doctype_name",
+    "doctype_name",
+  ],
   doctype_junk: [
     "invalid_syntax",
+    "invalid_sequence_after_doctype_name",
+    "doctype_text",
+  ],
+  doctype_keyword_prefix: [
+    "incomplete_syntax",
     "invalid_sequence_after_doctype_name",
     "doctype_text",
   ],
@@ -97,6 +125,11 @@ const problems = {
   doctype_gap: ["invalid_syntax", "missing_whitespace_before_doctype_name"],
   bogus_declaration: [
     "invalid_syntax",
+    "incorrectly_opened_comment",
+    "declaration_open",
+  ],
+  declaration_prefix: [
+    "incomplete_syntax",
     "incorrectly_opened_comment",
     "declaration_open",
   ],
@@ -146,27 +179,7 @@ const problems = {
     "unknown_named_character_reference",
     "reference_name",
   ],
-  ref_null: ["invalid_syntax", "null_character_reference", "reference_digits"],
-  ref_surrogate: [
-    "invalid_syntax",
-    "surrogate_character_reference",
-    "reference_digits",
-  ],
-  ref_large: [
-    "invalid_syntax",
-    "character_reference_outside_unicode_range",
-    "reference_digits",
-  ],
-  ref_noncharacter: [
-    "invalid_syntax",
-    "noncharacter_character_reference",
-    "reference_digits",
-  ],
-  ref_control: [
-    "invalid_syntax",
-    "control_character_reference",
-    "reference_digits",
-  ],
+  ...numericProblems,
 };
 
 function issue($, key) {
@@ -235,13 +248,7 @@ function reference($, begin) {
           seq(
             choice(
               field("digits", alias($._ref_digits, $.reference_digits)),
-              ...[
-                "ref_null",
-                "ref_surrogate",
-                "ref_large",
-                "ref_noncharacter",
-                "ref_control",
-              ].map((key) => issue($, key)),
+              ...Object.keys(numericProblems).map((key) => issue($, key)),
             ),
             end,
           ),
@@ -283,7 +290,7 @@ function sectionItems($, extra = [], extraIssues = []) {
 function bodyItems($, kind) {
   const foreign = foreignKinds.includes(kind);
   const child =
-    foreign && kind !== "html_integration"
+    (foreign && kind !== "html_integration") || kind === "template"
       ? alias($[`${kind}_element`], $.element)
       : $.element;
   const nodes = [
@@ -316,6 +323,8 @@ function bodyItems($, kind) {
     if (kind === "table") nodes.push($.implied_tbody, $.implied_colgroup);
     else if (kind !== "tr") nodes.push($.implied_tr);
   }
+  if (kind === "template")
+    nodes.push($.implied_tbody, $.implied_colgroup, $.implied_tr);
   return repeat(choice(contentRun(...nodes), ...issues));
 }
 function attribute($, duplicate, gap) {
@@ -479,6 +488,7 @@ export default grammar({
     $._begin_math_text,
     $._begin_annotation,
     $._begin_head,
+    $._begin_template,
     $._after_head_element,
     $._head_noscript_boundary,
     $._unfinished_solidus,
@@ -523,6 +533,7 @@ export default grammar({
     $._single_text,
     $._bare_text,
     $._attr_full_name,
+    $._duplicate_name_eof,
     $._attr_parts,
     $._attr_name_text,
     $._attr_name_end,
@@ -674,7 +685,7 @@ export default grammar({
     head_element: ($) => element($, $._begin_head),
     element: ($) => element($, $._begin_html),
     ...Object.fromEntries(
-      ["svg", "math", "math_text", "annotation"].map((kind) => [
+      ["svg", "math", "math_text", "annotation", "template"].map((kind) => [
         `${kind}_element`,
         ($) => element($, $[`_begin_${kind}`]),
       ]),
@@ -801,6 +812,7 @@ export default grammar({
       seq(
         choice(
           issue($, "bogus_declaration"),
+          issue($, "declaration_prefix"),
           issue($, "bad_end_open"),
           issue($, "bogus_cdata"),
           seq(
@@ -846,8 +858,14 @@ export default grammar({
     duplicate_attr: ($) => attribute($, true, false),
     adjacent_attr: ($) => attribute($, false, true),
     adjacent_duplicate: ($) => attribute($, true, true),
-    _duplicate_issue: ($) => alias($._duplicate_invalid, $.invalid_syntax),
+    _duplicate_issue: ($) =>
+      choice(
+        alias($._duplicate_invalid, $.invalid_syntax),
+        alias($._duplicate_incomplete, $.incomplete_syntax),
+      ),
     _duplicate_invalid: ($) => $.duplicate_attribute,
+    _duplicate_incomplete: ($) =>
+      seq($._duplicate_name_eof, $.duplicate_attribute),
     duplicate_attribute: ($) => $.attribute_name,
     _missing_end_issue: ($) => alias($._missing_invalid, $.invalid_syntax),
     _missing_invalid: ($) => alias($._missing_end, $.missing_end_tag),
@@ -930,6 +948,7 @@ export default grammar({
         choice(
           field("name", alias($._doctype_name, $.doctype_name)),
           issue($, "invalid_doctype"),
+          issue($, "doctype_name_prefix"),
           issue($, "doctype_name_eof"),
           issue($, "doctype_name_absent"),
         ),
@@ -951,6 +970,7 @@ export default grammar({
             optional(seq($._second_id, $._id_space, $._system_operand)),
           ),
           issue($, "doctype_junk"),
+          issue($, "doctype_keyword_prefix"),
         ),
       ),
     _id_space: ($) => choice($._space, issue($, "id_gap"), $._id_no_gap),

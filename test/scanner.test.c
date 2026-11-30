@@ -92,6 +92,7 @@ static void round_trip(const Scanner *input) {
   assert(
     restored.scope == input->scope &&
     restored.script == input->script &&
+    restored.template_mode == input->template_mode &&
     restored.ignore_select == input->ignore_select &&
     restored.frameset_root == input->frameset_root &&
     restored.form_pointer == input->form_pointer &&
@@ -182,6 +183,7 @@ static void serialized_state_fits_in_every_lexical_phase(void) {
   s.form_pointer = true;
   s.frameset_disallowed = true;
   s.script = 2;
+  s.template_mode = TEMPLATE_GROUP;
   s.arbitrary_depth = UINT32_MAX;
   for (unsigned i = 0; i < END_ANY; i++) s.end_depth[i] = UINT32_MAX;
   for (unsigned i = 0; i < TAG_other; i++) {

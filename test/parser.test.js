@@ -2,6 +2,74 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createParser } from "./support/parser.js";
 
+test("declaration and DOCTYPE prefixes are incomplete only while an EOF append can finish them", () => {
+  const parser = createParser();
+  for (const [before, word, reason] of [
+    ["<!", "--", "incorrectly_opened_comment"],
+    ["<!", "DoCtYpE", "incorrectly_opened_comment"],
+    ["<svg><!", "[CDATA[", "incorrectly_opened_comment"],
+    ["<!doctype ", "hTmL", "invalid_doctype_name"],
+    ["<!doctype html ", "PuBLiC", "invalid_sequence_after_doctype_name"],
+    ["<!doctype html ", "SyStEm", "invalid_sequence_after_doctype_name"],
+  ]) {
+    for (let end = 1; end < word.length; end++) {
+      const source = before + word.slice(0, end);
+      for (const [suffix, outcome] of [
+        ["", "incomplete_syntax"],
+        ["x", "invalid_syntax"],
+        [">", "invalid_syntax"],
+        [word.slice(end), undefined],
+      ]) {
+        const input = source + suffix;
+        const root = parser.parse(input).rootNode;
+        assert.ok(!root.hasError, input);
+        assert.equal(
+          root.descendantsOfType(reason)[0]?.parent?.type,
+          outcome,
+          input,
+        );
+      }
+    }
+  }
+  for (const [input, outcome] of [
+    ["<!", "incomplete_syntax"],
+    ["<![CDATA", "invalid_syntax"],
+  ]) {
+    const reason = parser
+      .parse(input)
+      .rootNode.descendantsOfType("incorrectly_opened_comment")[0];
+    assert.equal(reason?.parent?.type, outcome, input);
+  }
+});
+
+test("a missing DOCTYPE is repairable while the first token can still be preamble content", () => {
+  const parser = createParser();
+  for (const [prefix, completion] of [
+    ["<", "!--x-->"],
+    ["</", "!>"],
+    ["&", "Tab;"],
+    ["&NewL", "ine;"],
+    ["&#01", "3;"],
+    ["&#x02", "0;"],
+  ]) {
+    for (const [suffix, outcome] of [
+      ["", "incomplete_syntax"],
+      [`${completion}<!doctype html>`, undefined],
+    ]) {
+      const source = prefix + suffix;
+      const root = parser.parse(source).rootNode;
+      const reason =
+        root.childForFieldName("issue")?.firstNamedChild?.firstNamedChild;
+      assert.equal(reason?.type, outcome && "missing_doctype", source);
+      assert.equal(reason?.parent?.type, outcome, source);
+    }
+  }
+  for (const source of ["<p", "&TAX", "&#2", "&#x3", "&#x02;"]) {
+    const issue = parser.parse(source).rootNode.childForFieldName("issue");
+    assert.equal(issue?.firstNamedChild?.type, "invalid_syntax", source);
+  }
+});
+
 test("only image names reprocessed by the HTML body rules receive the spelling diagnostic", () => {
   for (const { source, spellings } of [
     { source: "<img><image-x></image-x></image>", spellings: [] },
@@ -93,6 +161,27 @@ test("start and end tags retain duplicate attribute ranges across scanner window
   }
 });
 
+test("a duplicate attribute name at EOF can still become distinct on either tag", () => {
+  const parser = createParser();
+  for (const tag of ["<p", "<p></p"]) {
+    for (const last of ["ID", "a\u0000b"]) {
+      for (const [suffix, expected] of [
+        ["", "incomplete_syntax"],
+        [" ", "invalid_syntax"],
+        ["='", "invalid_syntax"],
+        ["x>", undefined],
+      ]) {
+        const source = `${tag} ${last.toLowerCase()} ${last}${suffix}`;
+        const root = parser.parse(source).rootNode;
+        assert.ok(!root.hasError, source);
+        const duplicate = root.descendantsOfType("duplicate_attribute")[0];
+        assert.equal(duplicate?.parent?.type, expected, source);
+        if (duplicate) assert.equal(duplicate.text, last, source);
+      }
+    }
+  }
+});
+
 test("unmatched closing names with long common prefixes leave the element open", () => {
   for (const length of [63, 64, 65, 129]) {
     const prefix = `x-${"a".repeat(length)}`;
@@ -174,6 +263,93 @@ test("a template or cell hides outer names until its own end tag", () => {
   }
 });
 
+test("a template keeps its insertion mode after a child or nested template closes", () => {
+  const parser = createParser();
+  const nested = "<template><col></template>";
+  for (const [first, next, parent] of [
+    ["text<meta>", "tr", "element"],
+    ["<span></span>", "tr", "unexpected_start_tag"],
+    ["<col>", "div", "unexpected_start_tag"],
+    ["<tbody></tbody>", "tr", "implied_tbody"],
+    ["<tbody></tbody>", "col", "implied_colgroup"],
+    ["<tr></tr>", "th", "implied_tr"],
+    ["<td></td>", "th", "element"],
+    ["<td></td>", "tr", "unexpected_start_tag"],
+    ["<tr></tr><div>", "caption", "unexpected_start_tag"],
+  ]) {
+    for (const between of ["", nested]) {
+      const prefix = `<template>${first}${between}`;
+      const tag = `<${next}>`;
+      const source = `${prefix}${tag}</template>`;
+      const root = parser.parse(source).rootNode;
+      assert.ok(!root.hasError, source);
+      const start = root
+        .descendantsOfType("start_tag")
+        .find((n) => n.startIndex === prefix.length);
+      const owner = start?.parent;
+      assert.equal(
+        owner?.type === "element" ? owner.parent?.type : owner?.type,
+        parent,
+        source,
+      );
+    }
+  }
+});
+
+test("start tags close the current element only within the relevant HTML scope", () => {
+  for (const [outer, current, next, closes, missing] of [
+    ["div", "p", "summary", true, true],
+    ["ruby", "p", "rt", true, true],
+    ["div", "p", "rt", false, false],
+    ["ruby", "rtc", "rt", false, false],
+    ["ruby", "rtc", "rb", true, true],
+    ["select", "p", "option", true, true],
+    ["select", "optgroup", "option", false, false],
+    ["div", "nobr", "nobr", true, true],
+  ]) {
+    const prefix = `<${outer}><${current}>x`;
+    const source = `${prefix}<${next}>y`;
+    const root = createParser().parse(source).rootNode;
+    assert.ok(!root.hasError, source);
+    const element = root
+      .descendantsOfType("element")
+      .find((n) => n.childForFieldName("start_tag")?.text === `<${current}>`);
+    assert.ok(element, source);
+    assert.equal(
+      element.endIndex,
+      closes ? prefix.length : source.length,
+      source,
+    );
+    assert.equal(
+      element
+        .childrenForFieldName("issue")
+        .some(
+          (n) =>
+            n.startIndex === prefix.length &&
+            n.firstNamedChild?.firstNamedChild?.type === "missing_end_tag",
+        ),
+      missing,
+      source,
+    );
+  }
+});
+
+test("formatting markers keep both written anchors around the inner link", () => {
+  for (const marker of ["applet", "marquee", "object", "template"]) {
+    const source = `<a><${marker}><a>x</a></${marker}></a>`;
+    const root = createParser().parse(source).rootNode;
+    const links = root
+      .descendantsOfType("element")
+      .filter((n) => n.childForFieldName("start_tag")?.text === "<a>");
+    assert.deepEqual(
+      links.map((n) => n.text),
+      [source, "<a>x</a>"],
+      source,
+    );
+    assert.equal(root.descendantsOfType("missing_end_tag").length, 0, source);
+  }
+});
+
 test("a replacement frameset closes open elements at the end of the implied body", () => {
   for (const { prefix, missing } of [
     { prefix: "<div><p>", missing: ["<div>"] },
@@ -231,6 +407,29 @@ test("foreign and nested framesets keep their own positions around a document fr
       [svg.length + "<frameset>".length, "element", "<frameset>"],
     ],
   );
+});
+
+test("foreign characters have the same effect on frameset replacement inside and outside CDATA", () => {
+  const parser = createParser();
+  for (const [text, body] of [
+    ["\u0000", "element"],
+    [" \t", "element"],
+    [" \u0001 ", "implied_body"],
+    ["\uFFFF", "implied_body"],
+    ["\uFFFD", "implied_body"],
+  ]) {
+    for (const content of [text, `<![CDATA[${text}]]>`]) {
+      const source = `<svg>${content}</svg><frameset></frameset>`;
+      const root = parser.parse(source).rootNode;
+      assert.ok(!root.hasError, source);
+      assert.equal(
+        root.childForFieldName("document_element")?.childForFieldName("body")
+          ?.type,
+        body,
+        source,
+      );
+    }
+  }
 });
 
 test("the end tag selects normal, list item, button or special-element scope", () => {
@@ -493,6 +692,37 @@ test("legacy named references followed by a letter or equals sign stay literal o
     ),
     [1, 1, 0],
   );
+});
+
+test("appending digits or completing a longer name can repair a reference at EOF", () => {
+  const parser = createParser();
+  for (const [prefix, reason, completion] of [
+    ["&#00", "null_character_reference", "65;"],
+    ["&#xD800", "surrogate_character_reference", "0;"],
+    ["&#xFFFF", "noncharacter_character_reference", "0;"],
+    ["&#128", "control_character_reference", "0;"],
+    ["&noti", "missing_reference_semicolon", "n;"],
+  ]) {
+    for (const [suffix, outcome] of [
+      ["", "incomplete_syntax"],
+      ["!", "invalid_syntax"],
+      [completion, undefined],
+    ]) {
+      const input = `<p>${prefix}${suffix}`;
+      const node = parser.parse(input).rootNode.descendantsOfType(reason)[0];
+      assert.equal(node?.parent?.type, outcome, input);
+    }
+  }
+  for (const [reference, reason] of [
+    ["&#x1FFFE", "noncharacter_character_reference"],
+    ["&#1114112", "character_reference_outside_unicode_range"],
+    ["&notiz", "missing_reference_semicolon"],
+  ]) {
+    const node = parser
+      .parse(`<p>${reference}`)
+      .rootNode.descendantsOfType(reason)[0];
+    assert.equal(node?.parent?.type, "invalid_syntax", reference);
+  }
 });
 
 test("only the first encoding attribute controls HTML integration inside MathML", () => {

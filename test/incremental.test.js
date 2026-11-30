@@ -21,6 +21,15 @@ const suffix = "</body></html>";
 
 for (const { name, initial, edits } of [
   {
+    name: "changing a template's first child selects and restores the following row's owner",
+    initial:
+      "<template><span></span><template><col></template><tr></tr></template>",
+    edits: [
+      { offset: 10, removed: 13, inserted: "<tbody></tbody>" },
+      { offset: 10, removed: 15, inserted: "<span></span>" },
+    ],
+  },
+  {
     name: "adding and removing the first list item's closing tag",
     initial: "<ul><li>A<li>B</ul>",
     edits: [

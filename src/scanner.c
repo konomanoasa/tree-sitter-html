@@ -10,6 +10,9 @@
 static bool space(int32_t c) {
   return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f';
 }
+static bool is_quote(int32_t c) {
+  return c == '"' || c == '\'';
+}
 static int32_t normalized(int32_t c) {
   return c <= 0 || (c >= 0xd800 && c <= 0xdfff) ? 0xfffd : c;
 }
@@ -44,6 +47,16 @@ static bool appropriate_name(TSLexer *lexer, enum Tag tag) {
 enum { WINDOW_BYTES = 128, WINDOW_BITS = WINDOW_BYTES * 8 };
 enum Stage { IDLE, PUSHING, POPPING };
 enum ElementSpace { HTML_SPACE, FOREIGN_SPACE, FOREIGN_SCOPE_BOUNDARY };
+enum TemplateMode {
+  NO_TEMPLATE,
+  TEMPLATE_INITIAL,
+  TEMPLATE_BODY,
+  TEMPLATE_TABLE,
+  TEMPLATE_COLUMNS,
+  TEMPLATE_GROUP,
+  TEMPLATE_ROW,
+  TEMPLATE_MODE_COUNT
+};
 enum {
   TAG_BITS = 8,
   FRAME_BITS = TAG_BITS + 2,
@@ -69,7 +82,7 @@ typedef struct {
   uint32_t end_depth[END_ANY + 1], arbitrary_depth;
   uint8_t foreign[TAG_other], present[TAG_BYTES], region, html_end;
   uint16_t scope;
-  uint8_t script;
+  uint8_t script, template_mode;
   bool ignore_select, frameset_root, form_pointer, frameset_disallowed;
   uint32_t span_length, name_remaining;
   uint8_t name_active;
@@ -103,7 +116,7 @@ static void *grow(void *p, size_t *capacity, size_t width) {
 // A live spelling costs up to two bytes for foreign state and four more
 // when it can also carry a five-byte HTML scope.
 enum {
-  MAX_STATE_PREFIX = 5 +
+  MAX_STATE_PREFIX = 6 +
   TAG_BYTES +
   TAG_other * 2 +
   HTML_OPEN_TAGS * 4 +
@@ -148,7 +161,7 @@ static void skip_value(TSLexer *lexer) {
   advance(lexer);
   spaces(lexer);
   int32_t quote = lexer->lookahead;
-  if (quote == '"' || quote == '\'') {
+  if (is_quote(quote)) {
     advance(lexer);
     while (!lexer->eof(lexer) && lexer->lookahead != quote) advance(lexer);
     if (!lexer->eof(lexer)) advance(lexer);
@@ -160,14 +173,17 @@ static void skip_value(TSLexer *lexer) {
   }
 }
 
-static bool collect_attributes(Attributes *a, TSLexer *lexer, uint32_t limit) {
-  while (a->count < limit) {
+static bool next_attribute(TSLexer *lexer) {
+  spaces(lexer);
+  while (lexer->lookahead == '/') {
+    advance(lexer);
     spaces(lexer);
-    if (lexer->eof(lexer) || lexer->lookahead == '>') break;
-    if (lexer->lookahead == '/') {
-      advance(lexer);
-      continue;
-    }
+  }
+  return !lexer->eof(lexer) && lexer->lookahead != '>';
+}
+
+static bool collect_attributes(Attributes *a, TSLexer *lexer, uint32_t limit) {
+  while (a->count < limit && next_attribute(lexer)) {
     if (!read_name(a, lexer)) return false;
     spaces(lexer);
     if (lexer->lookahead == '=') skip_value(lexer);
@@ -236,18 +252,20 @@ static bool alnum_ascii(int32_t c) {
   return alpha(c) || (c >= '0' && c <= '9');
 }
 
-static int compare_entity(const void *key, const void *entry) {
-  return strcmp(key, *(const char *const *)entry);
+static bool has_entity(const char *name, size_t length) {
+  size_t lo = 0, hi = sizeof(entities) / sizeof(*entities);
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo) / 2;
+    int cmp = strncmp(name, entities[mid], length);
+    if (!cmp) return true;
+    if (cmp < 0) hi = mid;
+    else lo = mid + 1;
+  }
+  return false;
 }
 
-static bool is_entity(const char *name) {
-  return bsearch(
-           name,
-           entities,
-           sizeof(entities) / sizeof(*entities),
-           sizeof(*entities),
-           compare_entity
-         ) != NULL;
+static bool space_entity(const char *name, size_t length) {
+  return !strncmp(name, "Tab;", length) || !strncmp(name, "NewLine;", length);
 }
 
 static int digit_value(int32_t c, bool hex) {
@@ -257,32 +275,37 @@ static int digit_value(int32_t c, bool hex) {
   return -1;
 }
 
-static uint32_t reference_number(TSLexer *lexer, uint32_t *length) {
+typedef struct {
+  uint32_t value, length, radix;
+} ReferenceNumber;
+
+static ReferenceNumber reference_number(TSLexer *lexer) {
   advance(lexer);
   bool hex = fold(lexer->lookahead) == 'x';
   if (hex) advance(lexer);
-  uint32_t value = 0;
-  *length = 0;
+  ReferenceNumber number = {.radix = hex ? 16u : 10u};
   int digit;
   while ((digit = digit_value(lexer->lookahead, hex)) >= 0) {
-    if (value <= 0x10ffff) value = value * (hex ? 16u : 10u) + (unsigned)digit;
-    (*length)++;
+    if (number.value <= 0x10ffff)
+      number.value = number.value * number.radix + (unsigned)digit;
+    number.length++;
     advance(lexer);
   }
-  return value;
+  return number;
 }
 
-static unsigned number_kind(uint32_t value) {
-  if (!value) return REF_NULL;
+static unsigned number_kind(uint32_t value, bool extendable) {
+  if (!value) return extendable ? REF_NULL_PREFIX : REF_NULL;
   if (value > 0x10ffff) return REF_LARGE;
-  if (value >= 0xd800 && value <= 0xdfff) return REF_SURROGATE;
+  if (value >= 0xd800 && value <= 0xdfff)
+    return extendable ? REF_SURROGATE_PREFIX : REF_SURROGATE;
   if ((value >= 0xfdd0 && value <= 0xfdef) || (value & 0xffff) >= 0xfffe)
-    return REF_NONCHARACTER;
+    return extendable ? REF_NONCHARACTER_PREFIX : REF_NONCHARACTER;
   if (
     (value < 32 && value != 9 && value != 10 && value != 12) ||
     (value >= 127 && value <= 159)
   )
-    return REF_CONTROL;
+    return extendable ? REF_CONTROL_PREFIX : REF_CONTROL;
   return REF_DIGITS;
 }
 
@@ -290,15 +313,25 @@ static bool scan_reference(Scanner *s, TSLexer *lexer, const bool *valid) {
   advance(lexer);
   uint32_t length = 0;
   unsigned kind;
+  unsigned following_token = 0;
   bool whitespace = false;
   if (lexer->lookahead == '#') {
-    uint32_t value = reference_number(lexer, &length);
-    whitespace = length && value <= 32 && space((int32_t)value);
-    kind = length         ? number_kind(value)
+    ReferenceNumber number = reference_number(lexer);
+    length = number.length;
+    whitespace = length && number.value <= 32 && space((int32_t)number.value);
+    if (valid[DOCTYPE_EOF] && lexer->eof(lexer) && !whitespace) {
+      const unsigned blanks[] = {'\t', '\n', '\f', '\r', ' '};
+      for (size_t i = 0; i < sizeof(blanks) / sizeof(*blanks); i++)
+        if (number.value == blanks[i] / number.radix)
+          return emit(lexer, DOCTYPE_EOF);
+    }
+    bool extendable =
+      lexer->eof(lexer) && number.value <= 0x10ffff / number.radix;
+    kind = length         ? number_kind(number.value, extendable)
       : lexer->eof(lexer) ? DIGITS_EOF
                           : DIGITS_ABSENT;
   } else {
-    char prefix[40];
+    char prefix[40] = {0};
     uint32_t legacy = 0;
     int32_t following = 0;
     while (alnum_ascii(lexer->lookahead)) {
@@ -306,24 +339,38 @@ static bool scan_reference(Scanner *s, TSLexer *lexer, const bool *valid) {
       if (length < sizeof(prefix) - 2) {
         prefix[length] = (char)lexer->lookahead;
         prefix[length + 1] = '\0';
-        if (is_entity(prefix)) legacy = length + 1;
+        if (has_entity(prefix, length + 2)) legacy = length + 1;
       }
       advance(lexer);
       length++;
     }
+    if (
+      valid[DOCTYPE_EOF] &&
+      lexer->eof(lexer) &&
+      length < sizeof(prefix) &&
+      space_entity(prefix, length)
+    )
+      return emit(lexer, DOCTYPE_EOF);
     if (!length) return false;
     if (legacy == length) following = lexer->lookahead;
     bool complete = false;
     if (length < sizeof(prefix) - 1 && lexer->lookahead == ';') {
       prefix[length] = ';';
       prefix[length + 1] = '\0';
-      complete = is_entity(prefix);
-      whitespace = !strcmp(prefix, "Tab;") || !strcmp(prefix, "NewLine;");
+      complete = has_entity(prefix, length + 2);
+      whitespace = space_entity(prefix, length + 2);
     }
     if (complete) kind = REF_NAME;
     else if (legacy) {
       if (valid[ATTR_REFERENCE] && (alnum_ascii(following) || following == '='))
         return false;
+      if (
+        legacy < length &&
+        length <= sizeof(prefix) - 2 &&
+        lexer->eof(lexer) &&
+        has_entity(prefix, length)
+      )
+        following_token = SEMICOLON_EOF;
       kind = REF_NAME;
       length = legacy;
     } else if (lexer->lookahead == ';') kind = REF_UNKNOWN;
@@ -338,6 +385,7 @@ static bool scan_reference(Scanner *s, TSLexer *lexer, const bool *valid) {
   if (!whitespace && valid[DATA_TEXT]) s->frameset_disallowed = true;
   s->span_length = length;
   s->span_token = (uint8_t)kind;
+  s->following_token = (uint8_t)following_token;
   return emit(lexer, begin);
 }
 
@@ -549,53 +597,54 @@ omitted_before(enum Tag current, enum Tag next, bool closing, bool eof) {
 }
 
 typedef struct {
-  uint8_t *bytes;
+  uint8_t local[32], *overflow;
   size_t size, capacity;
   enum Tag tag;
   bool hyphen;
 } TagName;
 
-static bool append_label_byte(TagName *name, uint8_t byte) {
-  if (name->size == name->capacity) {
-    void *p = grow(name->bytes, &name->capacity, 1);
-    if (!p) return false;
-    name->bytes = p;
-  }
-  name->bytes[name->size++] = byte;
-  return true;
+static const uint8_t *label_bytes(const TagName *name) {
+  return name->overflow ? name->overflow : name->local;
 }
 
 static bool read_label(TSLexer *lexer, TagName *name) {
-  if (!append_label_byte(name, 255)) return false;
+  name->capacity = sizeof(name->local);
   while (!lexer->eof(lexer) && !tag_end(lexer->lookahead)) {
     uint32_t c = (uint32_t)fold(normalized(lexer->lookahead));
-    if (c == '-') name->hyphen = true;
-    if (c < 128) {
-      if (!append_label_byte(name, (uint8_t)c)) return false;
-    } else {
-      if (
-        !append_label_byte(name, 128) ||
-        !append_label_byte(name, (uint8_t)(c >> 16)) ||
-        !append_label_byte(name, (uint8_t)(c >> 8)) ||
-        !append_label_byte(name, (uint8_t)c)
-      )
-        return false;
+    size_t width = c < 128 ? 1 : 4;
+    if (name->size > UINT32_MAX - width) return false;
+    if (name->size + width > name->capacity) {
+      uint8_t *p = grow(name->overflow, &name->capacity, 1);
+      if (!p) return false;
+      if (!name->overflow) memcpy(p, name->local, name->size);
+      name->overflow = p;
     }
+    uint8_t *out = (name->overflow ? name->overflow : name->local) + name->size;
+    if (c >= 128) {
+      *out++ = 128;
+      *out++ = (uint8_t)(c >> 16);
+      *out++ = (uint8_t)(c >> 8);
+    }
+    *out = (uint8_t)c;
+    name->size += width;
+    if (c == '-') name->hyphen = true;
     advance(lexer);
   }
+  if (!name->size) return false;
   name->tag = TAG_other;
+  const uint8_t *bytes = label_bytes(name);
   for (unsigned i = 0; i < TAG_other; i++) {
+    const char *known = tags[i].name;
     if (
-      name->size == 1 + strlen(tags[i].name) &&
-      !memcmp(name->bytes + 1, tags[i].name, name->size - 1)
+      bytes[0] == (uint8_t)*known &&
+      name->size == strlen(known) &&
+      !memcmp(bytes, known, name->size)
     ) {
       name->tag = (enum Tag)i;
-      name->bytes[0] = (uint8_t)i;
-      name->size = 1;
       break;
     }
   }
-  return name->size <= UINT32_MAX;
+  return true;
 }
 typedef struct {
   uint8_t *name;
@@ -615,13 +664,14 @@ struct OwnerScan {
 
 static uint32_t name_hash(const TagName *name) {
   uint32_t hash = UINT32_C(2166136261);
+  const uint8_t *bytes = label_bytes(name);
   for (size_t i = 0; i < name->size; i++)
-    hash = (hash ^ name->bytes[i]) * UINT32_C(16777619);
+    hash = (hash ^ bytes[i]) * UINT32_C(16777619);
   return hash;
 }
 static bool same_open(const OpenName *open, const TagName *name) {
   return open->size == name->size &&
-    !memcmp(open->name, name->bytes, name->size);
+    !memcmp(open->name, label_bytes(name), name->size);
 }
 
 static uint64_t end_scope(const Scanner *s, enum Tag tag, bool foreign) {
@@ -689,7 +739,7 @@ static bool track_open(OwnerScan *plan, const TagName *name, uint64_t scope) {
   }
   uint8_t *copy = ts_malloc(name->size);
   if (!copy) return false;
-  memcpy(copy, name->bytes, name->size);
+  memcpy(copy, label_bytes(name), name->size);
   uint32_t hash = name_hash(name);
   size_t *head = &plan->heads[hash & (plan->open_capacity - 1)];
   plan->open[plan->depth] =
@@ -719,8 +769,8 @@ static bool next_owner(Scanner *s, TSLexer *lexer);
 
 static bool spelled(const TagName *name, const char *s) {
   return name->tag == TAG_other &&
-    name->size == 1 + strlen(s) &&
-    !memcmp(name->bytes + 1, s, name->size - 1);
+    name->size == strlen(s) &&
+    !memcmp(label_bytes(name), s, name->size);
 }
 static bool custom_name(const TagName *name) {
   if (!name->hyphen) return false;
@@ -744,10 +794,10 @@ static int32_t attribute_character(TSLexer *lexer) {
   advance(lexer);
   if (c != '&') return fold(c);
   if (lexer->lookahead == '#') {
-    uint32_t length;
-    uint32_t value = reference_number(lexer, &length);
+    ReferenceNumber number = reference_number(lexer);
     if (lexer->lookahead == ';') advance(lexer);
-    return length && value <= 127 ? fold((int32_t)value) : -1;
+    return number.length && number.value <= 127 ? fold((int32_t)number.value)
+                                                : -1;
   }
   const char *name = lexer->lookahead == 's' ? "sol;" : "plus;";
   for (const char *p = name; *p; p++) {
@@ -763,7 +813,7 @@ attribute_value_matches(TSLexer *lexer, const char *first, const char *second) {
   advance(lexer);
   spaces(lexer);
   int32_t quote = lexer->lookahead;
-  if (quote == 39 || quote == '"') advance(lexer);
+  if (is_quote(quote)) advance(lexer);
   else quote = 0;
   while (
     !lexer->eof(lexer) &&
@@ -780,14 +830,7 @@ attribute_value_matches(TSLexer *lexer, const char *first, const char *second) {
 
 enum TagCondition { HTML_ENCODING, FONT_BREAKOUT, HIDDEN_INPUT, COMPLETE_TAG };
 static bool tag_matches(TSLexer *lexer, enum TagCondition condition) {
-  for (;;) {
-    spaces(lexer);
-    if (lexer->eof(lexer)) return false;
-    if (lexer->lookahead == '>') return condition == COMPLETE_TAG;
-    if (lexer->lookahead == '/') {
-      advance(lexer);
-      continue;
-    }
+  while (next_attribute(lexer)) {
     char attr[9] = {0};
     unsigned i = 0;
     do {
@@ -816,6 +859,7 @@ static bool tag_matches(TSLexer *lexer, enum TagCondition condition) {
       return true;
     if (lexer->lookahead == '=') skip_value(lexer);
   }
+  return condition == COMPLETE_TAG && lexer->lookahead == '>';
 }
 
 static unsigned
@@ -848,6 +892,7 @@ element_kind(const TagName *name, unsigned context, TSLexer *lexer) {
   if (name->tag == TAG_frameset) return KIND_FRAMESET;
   if (name->tag >= TAG_h1 && name->tag <= TAG_h6) return KIND_HEADING;
   if (name->tag == TAG_table) return KIND_TABLE;
+  if (name->tag == TAG_template) return KIND_TEMPLATE;
   return tags[name->tag].token;
 }
 
@@ -865,37 +910,40 @@ enum Scope {
   SELECT = 1024,
   TABLE_BREAKOUT = 2048,
   TABLE_BODY = 4096,
-  IN_TEMPLATE = 8192
+  IN_RUBY = 8192,
+  IMPLIED_END = 1u << 14,
+  IMPLIED_OPTGROUP = 2u << 14,
+  IMPLIED_RTC = 3u << 14,
+  IMPLIED_MASK = 3u << 14
 };
 
 static unsigned child_scope(unsigned parent, enum Tag tag, bool custom) {
-  unsigned scope = parent;
+  unsigned scope = parent & ~IMPLIED_MASK;
   if (tags[tag].special && tag != TAG_address && tag != TAG_div && tag != TAG_p)
     scope &= ~(LIST_ITEM | DEFINITION);
   switch (tag) {
     case TAG_table:
-      scope = IN_TABLE | TABLE_BODY | (parent & IN_TEMPLATE);
+      scope = IN_TABLE | TABLE_BODY;
       break;
     case TAG_template:
-      scope = IN_TEMPLATE;
-      break;
     case TAG_html:
       scope = 0;
       break;
     case TAG_applet:
     case TAG_marquee:
     case TAG_object:
-      scope &= ~(PARAGRAPH | BUTTON | SELECT);
+      scope &= ~(PARAGRAPH | BUTTON | SELECT | IN_RUBY | ANCHOR);
       break;
     case TAG_caption:
-      scope &= ~(PARAGRAPH | BUTTON | SELECT | TABLE_BODY | CELL);
+      scope &=
+        ~(PARAGRAPH | BUTTON | SELECT | IN_RUBY | ANCHOR | TABLE_BODY | CELL);
       scope |= TABLE_BREAKOUT;
       break;
     case TAG_a:
       scope |= ANCHOR;
       break;
     case TAG_select:
-      scope &= ~(PARAGRAPH | BUTTON);
+      scope &= ~(PARAGRAPH | BUTTON | IN_RUBY);
       scope |= SELECT;
       break;
     case TAG_button:
@@ -911,6 +959,7 @@ static unsigned child_scope(unsigned parent, enum Tag tag, bool custom) {
           ANCHOR |
           BUTTON |
           SELECT |
+          IN_RUBY |
           TABLE_BODY);
       scope |= CELL;
       break;
@@ -923,6 +972,9 @@ static unsigned child_scope(unsigned parent, enum Tag tag, bool custom) {
       break;
     case TAG_p:
       scope |= PARAGRAPH;
+      break;
+    case TAG_ruby:
+      scope |= IN_RUBY;
       break;
     case TAG_tr:
       scope |= ROW;
@@ -951,9 +1003,49 @@ static unsigned child_scope(unsigned parent, enum Tag tag, bool custom) {
       if (custom) scope |= P_REQUIRES_END;
       else scope &= ~P_REQUIRES_END;
   }
+  if (scope & (SELECT | IN_RUBY)) {
+    switch (tag) {
+      case TAG_dd:
+      case TAG_dt:
+      case TAG_li:
+      case TAG_option:
+      case TAG_p:
+      case TAG_rb:
+      case TAG_rp:
+      case TAG_rt:
+        scope |= IMPLIED_END;
+        break;
+      case TAG_optgroup:
+        scope |= IMPLIED_OPTGROUP;
+        break;
+      case TAG_rtc:
+        scope |= IMPLIED_RTC;
+        break;
+      default:
+        break;
+    }
+  }
   return scope;
 }
-static bool closes_scoped(unsigned scope, enum Tag next) {
+static bool closes_scoped(const Scanner *s, enum Tag next) {
+  unsigned scope = s->scope;
+  unsigned implied = scope & IMPLIED_MASK;
+  if (
+    implied &&
+    (scope & SELECT) &&
+    (next == TAG_hr ||
+      next == TAG_optgroup ||
+      (next == TAG_option && implied != IMPLIED_OPTGROUP))
+  )
+    return true;
+  if (
+    implied &&
+    (scope & IN_RUBY) &&
+    (next == TAG_rb ||
+      next == TAG_rtc ||
+      ((next == TAG_rp || next == TAG_rt) && implied != IMPLIED_RTC))
+  )
+    return true;
   if (next == TAG_table && (scope & TABLE_BODY)) return true;
   if (scope & TABLE_BREAKOUT) {
     switch (next) {
@@ -973,6 +1065,7 @@ static bool closes_scoped(unsigned scope, enum Tag next) {
   }
   if (
     (next == TAG_a && (scope & ANCHOR)) ||
+    (next == TAG_nobr && in_end_scope(s, TAG_nobr, s->open[TAG_nobr])) ||
     (next == TAG_button && (scope & BUTTON)) ||
     ((next == TAG_select || next == TAG_input) && (scope & SELECT))
   )
@@ -989,6 +1082,7 @@ static bool closes_scoped(unsigned scope, enum Tag next) {
       next == TAG_dir ||
       next == TAG_listing ||
       next == TAG_plaintext ||
+      next == TAG_summary ||
       next == TAG_xmp)
   )
     return true;
@@ -1019,6 +1113,33 @@ static bool metadata(enum Tag tag) {
     default:
       return false;
   }
+}
+
+static enum TemplateMode template_mode_for_start(enum Tag tag) {
+  if (metadata(tag) && tag != TAG_noscript) return TEMPLATE_INITIAL;
+  switch (tag) {
+    case TAG_caption:
+    case TAG_colgroup:
+    case TAG_tbody:
+    case TAG_tfoot:
+    case TAG_thead:
+      return TEMPLATE_TABLE;
+    case TAG_col:
+      return TEMPLATE_COLUMNS;
+    case TAG_tr:
+      return TEMPLATE_GROUP;
+    case TAG_td:
+    case TAG_th:
+      return TEMPLATE_ROW;
+    default:
+      return TEMPLATE_BODY;
+  }
+}
+
+static bool template_table_rules(const Scanner *s) {
+  return s->template_mode == TEMPLATE_TABLE ||
+    s->template_mode == TEMPLATE_GROUP ||
+    s->template_mode == TEMPLATE_ROW;
 }
 
 static bool prevents_frameset(enum Tag tag, TSLexer *lexer) {
@@ -1104,6 +1225,7 @@ static bool begin_element(
   unsigned token = context;
   if (
     context == BEGIN_HEAD ||
+    context == BEGIN_TEMPLATE ||
     context == AFTER_HEAD_ELEMENT ||
     context == AFTER_FRAMESET_NOFRAMES ||
     context == TABLE_ELEMENT
@@ -1124,9 +1246,13 @@ static bool begin_element(
         ? KIND_HEAD_NOSCRIPT
         : element_kind(name, context, lexer))
   };
+  bool template_table_child = token == BEGIN_TEMPLATE &&
+    template_table_rules(s) &&
+    template_mode_for_start(name->tag) == TEMPLATE_BODY;
   if (context == BEGIN_HTML && name->tag == TAG_form) {
-    if (!(s->scope & IN_TEMPLATE)) s->form_pointer = true;
-    if (token == TABLE_ELEMENT) label->kind = KIND_TABLE_FORM;
+    if (!s->open[TAG_template]) s->form_pointer = true;
+    if (token == TABLE_ELEMENT || template_table_child)
+      label->kind = KIND_TABLE_FORM;
   }
   bool html =
     context == BEGIN_HTML && name->tag != TAG_svg && name->tag != TAG_math;
@@ -1137,10 +1263,9 @@ static bool begin_element(
     tag_matches(lexer, COMPLETE_TAG)
   )
     label->kind = KIND_IMAGE;
-  unsigned scope = html
-    ? child_scope(s->scope, name->tag, custom_name(name))
-    : P_REQUIRES_END | (s->scope & (IN_TEMPLATE | IN_TABLE));
-  if (token == TABLE_ELEMENT) scope |= TABLE_BREAKOUT;
+  unsigned scope = html ? child_scope(s->scope, name->tag, custom_name(name))
+                        : P_REQUIRES_END | (s->scope & IN_TABLE);
+  if (token == TABLE_ELEMENT || template_table_child) scope |= TABLE_BREAKOUT;
   label->save = (uint16_t)(scope ^ s->scope);
   s->scope = (uint16_t)scope;
   enum ElementSpace space = html ? HTML_SPACE
@@ -1158,6 +1283,10 @@ static bool begin_element(
     // the same frame size at every depth.
     uint64_t outer = s->open[tag];
     previous = outer ? 1 + (end_scope(s, tag, false) - outer) / 2 : 0;
+    if (tag == TAG_template) {
+      previous = previous * TEMPLATE_MODE_COUNT + s->template_mode;
+      s->template_mode = TEMPLATE_INITIAL;
+    }
   }
   label->frame = tag |
     ((unsigned)space << TAG_BITS) |
@@ -1259,13 +1388,13 @@ static bool match_name(Scanner *s, TSLexer *lexer, const bool *valid) {
   // The parent scope is available only after the grammar restores its bits.
   if (
     label->following_start &&
-    closes_scoped(s->scope, (enum Tag)(label->following_start - 1))
+    closes_scoped(s, (enum Tag)(label->following_start - 1))
   )
     finish = FINISHED;
   if (!valid[finish]) return false;
   if (finish == MATCHED_END) {
     s->html_end = 0;
-    if (opened == TAG_form && space == HTML_SPACE && !(s->scope & IN_TEMPLATE))
+    if (opened == TAG_form && space == HTML_SPACE && !s->open[TAG_template])
       s->form_pointer = false;
   }
   uint64_t previous = leave_region(s, label->frame >> FRAME_BITS);
@@ -1286,6 +1415,10 @@ static bool match_name(Scanner *s, TSLexer *lexer, const bool *valid) {
   } else {
     bool html = space == HTML_SPACE;
     enum Tag tag = (enum Tag)opened;
+    if (html && tag == TAG_template) {
+      s->template_mode = (uint8_t)(previous % TEMPLATE_MODE_COUNT);
+      previous /= TEMPLATE_MODE_COUNT;
+    }
     if (html && previous)
       previous = end_scope(s, tag, false) - 2 * (previous - 1);
     set_open(s, tag, html, previous);
@@ -1317,7 +1450,7 @@ static bool input_issue(TSLexer *lexer) {
 }
 
 static bool bad_attr(int32_t c) {
-  return c == '"' || c == 39 || c == '<';
+  return is_quote(c) || c == '<';
 }
 static bool bad_bare(int32_t c) {
   return bad_attr(c) || c == '=' || c == 96;
@@ -1331,13 +1464,13 @@ static bool text_character(TSLexer *lexer, unsigned token) {
     case DOUBLE_TEXT:
       return c != '"';
     case SINGLE_TEXT:
-      return c != 39;
+      return c != '\'';
     default:
       return !bad_bare(c) && c != '>' && !space(c);
   }
 }
 
-static bool scan_name(Scanner *s, TSLexer *lexer, bool tag) {
+static bool scan_name(Scanner *s, TSLexer *lexer, bool tag, bool duplicate) {
   uint32_t n = 0;
   bool invalid = false;
   do {
@@ -1350,6 +1483,7 @@ static bool scan_name(Scanner *s, TSLexer *lexer, bool tag) {
     !tag_end(lexer->lookahead) &&
     (tag || lexer->lookahead != '=')
   );
+  if (duplicate && lexer->eof(lexer)) return emit(lexer, DUPLICATE_NAME_EOF);
   if (invalid) {
     s->name_active = tag ? 2 : 1;
     s->name_remaining = n;
@@ -1435,21 +1569,58 @@ static bool faulty_lexeme(
   return emit(lexer, token);
 }
 
+static bool doctype_word_end(TSLexer *lexer) {
+  return lexer->eof(lexer) ||
+    space(lexer->lookahead) ||
+    lexer->lookahead == '>';
+}
+
+static bool scan_doctype_word(Scanner *s, TSLexer *lexer, bool name) {
+  unsigned token = name             ? DOCTYPE_NAME
+    : fold(lexer->lookahead) == 'p' ? PUBLIC_KEYWORD
+                                    : SYSTEM_KEYWORD;
+  const char *expected = name ? "html"
+    : token == PUBLIC_KEYWORD ? "public"
+                              : "system";
+  unsigned length = take_prefix(lexer, expected, true);
+  if (!expected[length] && (!name || doctype_word_end(lexer))) {
+    lexer->mark_end(lexer);
+    return emit(lexer, token);
+  }
+  if (length && lexer->eof(lexer)) {
+    lexer->mark_end(lexer);
+    return emit(lexer, name ? DOCTYPE_NAME_PREFIX : DOCTYPE_KEYWORD_PREFIX);
+  }
+  return faulty_lexeme(
+    s,
+    lexer,
+    name ? INVALID_DOCTYPE : DOCTYPE_JUNK,
+    length,
+    name
+  );
+}
+
 static bool markup_open(Scanner *s, TSLexer *lexer, const bool *valid) {
   if (lexer->lookahead == '!') {
     advance(lexer);
     lexer->mark_end(lexer);
+    bool completable = true;
     if (lexer->lookahead == '-') {
       if (take(lexer, "--", false)) return false;
     } else if (fold(lexer->lookahead) == 'd') {
       if (take(lexer, "doctype", true)) return false;
-    } else if (lexer->lookahead == '[' && take(lexer, "[CDATA[", false)) {
-      if (valid[CDATA_OPEN]) {
-        lexer->mark_end(lexer);
-        return emit(lexer, CDATA_OPEN);
+    } else if (lexer->lookahead == '[') {
+      completable = valid[CDATA_OPEN];
+      if (take(lexer, "[CDATA[", false)) {
+        if (valid[CDATA_OPEN]) {
+          lexer->mark_end(lexer);
+          return emit(lexer, CDATA_OPEN);
+        }
+        return valid[BOGUS_CDATA] && emit(lexer, BOGUS_CDATA);
       }
-      return valid[BOGUS_CDATA] && emit(lexer, BOGUS_CDATA);
     }
+    if (completable && lexer->eof(lexer) && valid[DECLARATION_PREFIX])
+      return emit(lexer, DECLARATION_PREFIX);
     return valid[BOGUS_DECLARATION] && emit(lexer, BOGUS_DECLARATION);
   }
   if (!valid[BOGUS_PI]) return false;
@@ -1534,10 +1705,14 @@ static bool raw_body(
           else {
             if (consumed) return emit(lexer, symbol);
             s->script = DATA;
-            uint8_t byte = (uint8_t)tag;
-            TagName name = {.bytes = &byte, .size = 1, .tag = tag};
             return valid[BOUNDARY] &&
-              begin_end(s, lexer, BOUNDARY, MISSING_END, &name);
+              begin_end(
+                s,
+                lexer,
+                BOUNDARY,
+                MISSING_END,
+                &(TagName){.tag = tag}
+              );
           }
         }
       } else if (
@@ -1568,9 +1743,7 @@ static bool raw_body(
 
 static bool
 implied_element(Scanner *s, TSLexer *lexer, enum Tag tag, unsigned token) {
-  uint8_t byte = (uint8_t)tag;
-  TagName name = {.bytes = &byte, .size = 1, .tag = tag};
-  begin_element(s, lexer, &name, BEGIN_HTML);
+  begin_element(s, lexer, &(TagName){.tag = tag}, BEGIN_HTML);
   if (tag == TAG_body) s->frameset_disallowed = false;
   s->label.kind = (uint16_t)(IMPLIED_KIND_HTML + token - IMPLY_HTML);
   return emit(lexer, token);
@@ -1611,9 +1784,7 @@ static bool document_section(
     metadata(tag) &&
     tag != TAG_noscript
   ) {
-    uint8_t byte = (uint8_t)tag;
-    TagName name = {.bytes = &byte, .size = 1, .tag = tag};
-    return begin_element(s, lexer, &name, AFTER_HEAD_ELEMENT);
+    return begin_element(s, lexer, &(TagName){.tag = tag}, AFTER_HEAD_ELEMENT);
   }
   const enum Tag sections[] = {TAG_html, TAG_head, TAG_body};
   for (unsigned i = 0; i < 3; i++) {
@@ -1622,11 +1793,9 @@ static bool document_section(
       !closing &&
       (tag == sections[i] || (i == 2 && tag == TAG_frameset))
     ) {
-      uint8_t byte = (uint8_t)tag;
-      TagName name = {.bytes = &byte, .size = 1, .tag = tag};
       if (i == 2 && tag == TAG_frameset) s->frameset_root = true;
       if (tag == TAG_body) s->frameset_disallowed = true;
-      begin_element(s, lexer, &name, BEGIN_HTML);
+      begin_element(s, lexer, &(TagName){.tag = tag}, BEGIN_HTML);
       return emit(lexer, EXPLICIT_BEGIN_HTML + i);
     }
     if (valid[IMPLY_HTML + i])
@@ -1658,6 +1827,12 @@ static bool ignored_start(const Scanner *s, enum Tag tag, const bool *valid) {
   if (valid[HEAD_NOSCRIPT_BOUNDARY])
     return tag == TAG_html || tag == TAG_head || tag == TAG_noscript;
   if (valid[BOUNDARY_COLGROUP]) return tag == TAG_html;
+  if (
+    s->template_mode == TEMPLATE_COLUMNS &&
+    tag != TAG_col &&
+    tag != TAG_template
+  )
+    return true;
   switch (tag) {
     case TAG_html:
     case TAG_body:
@@ -1668,7 +1843,11 @@ static bool ignored_start(const Scanner *s, enum Tag tag, const bool *valid) {
     case TAG_frameset:
       return !valid[FRAMESET_TEXT] && s->frameset_disallowed;
     case TAG_form:
-      return s->form_pointer && !(s->scope & IN_TEMPLATE);
+      return s->form_pointer && !s->open[TAG_template];
+    case TAG_table:
+      return template_table_rules(s) &&
+        !(s->scope & (IN_TABLE | CELL)) &&
+        !in_end_scope(s, TAG_caption, s->open[TAG_caption]);
     case TAG_select:
       return s->ignore_select && !(s->scope & SELECT);
     case TAG_caption:
@@ -1680,7 +1859,23 @@ static bool ignored_start(const Scanner *s, enum Tag tag, const bool *valid) {
     case TAG_th:
     case TAG_thead:
     case TAG_tr:
-      return !(s->scope & (IN_TABLE | IN_TEMPLATE));
+      if (
+        (s->scope & (IN_TABLE | GROUP | ROW | CELL)) ||
+        in_end_scope(s, TAG_caption, s->open[TAG_caption])
+      )
+        return false;
+      switch (s->template_mode) {
+        case TEMPLATE_TABLE:
+          return false;
+        case TEMPLATE_COLUMNS:
+          return tag != TAG_col;
+        case TEMPLATE_GROUP:
+          return tag != TAG_tr && tag != TAG_th && tag != TAG_td;
+        case TEMPLATE_ROW:
+          return tag != TAG_th && tag != TAG_td;
+        default:
+          return true;
+      }
     default:
       return false;
   }
@@ -1697,7 +1892,7 @@ stray_end(Scanner *s, enum Tag tag, bool can_close, const bool *valid) {
   if (tag != TAG_other && s->region && s->foreign[tag] == s->region)
     return !can_close;
   if (tag == TAG_form) {
-    bool in_template = (s->scope & IN_TEMPLATE) != 0;
+    bool in_template = s->open[TAG_template] != 0;
     if (
       !in_end_scope(s, tag, s->open[tag]) || (!in_template && !s->form_pointer)
     ) {
@@ -1774,6 +1969,9 @@ static bool element_boundary(
 ) {
   enum Tag tag = name->tag;
   bool opening = !closing && !eof;
+  bool template_parent = valid[BEGIN_TEMPLATE];
+  if (opening && template_parent && s->template_mode == TEMPLATE_INITIAL)
+    s->template_mode = (uint8_t)template_mode_for_start(tag);
   unsigned boundary = BOUNDARY;
   unsigned fallback = eof ? UNFINISHED_ELEMENT : MISSING_END;
   bool can_close = valid[BOUNDARY] ||
@@ -1846,7 +2044,7 @@ static bool element_boundary(
       (invalid_frame_child || ignored_start(s, tag, valid))
     ) {
       s->ignore_select = false;
-      if (tag == TAG_body && !valid[FRAMESET_TEXT] && !(s->scope & IN_TEMPLATE))
+      if (tag == TAG_body && !valid[FRAMESET_TEXT] && !s->open[TAG_template])
         s->frameset_disallowed = true;
       return emit(lexer, tags[tag].kind == VOID ? KIND_VOID : IGNORED_START);
     }
@@ -1879,7 +2077,7 @@ static bool element_boundary(
     )
       s->html_end = (uint8_t)(tag + 1);
   }
-  if (can_close && (!opening || implied || closes_scoped(s->scope, tag))) {
+  if (can_close && (!opening || implied || closes_scoped(s, tag))) {
     if (opening && tag == TAG_select && (s->scope & SELECT))
       s->ignore_select = true;
     begin_end(s, lexer, boundary, fallback, closing ? name : NULL);
@@ -1888,16 +2086,27 @@ static bool element_boundary(
   }
   if (!opening) return false;
   if (tag == TAG_td || tag == TAG_th || tag == TAG_tr) {
-    if (valid[IMPLY_TBODY])
+    if (
+      valid[IMPLY_TBODY] &&
+      (!template_parent || s->template_mode == TEMPLATE_TABLE)
+    )
       return implied_element(s, lexer, TAG_tbody, IMPLY_TBODY);
-    if (tag != TAG_tr && valid[IMPLY_TR])
+    if (
+      tag != TAG_tr &&
+      valid[IMPLY_TR] &&
+      (!template_parent || s->template_mode == TEMPLATE_GROUP)
+    )
       return implied_element(s, lexer, TAG_tr, IMPLY_TR);
   }
-  if (tag == TAG_col && valid[IMPLY_COLGROUP])
+  if (
+    tag == TAG_col &&
+    valid[IMPLY_COLGROUP] &&
+    (!template_parent || s->template_mode == TEMPLATE_TABLE)
+  )
     return implied_element(s, lexer, TAG_colgroup, IMPLY_COLGROUP);
   if (valid[TABLE_ELEMENT] && !table_child(tag, valid))
     return begin_element(s, lexer, name, TABLE_ELEMENT);
-  for (unsigned context = BEGIN_HTML; context <= BEGIN_HEAD; context++)
+  for (unsigned context = BEGIN_HTML; context <= BEGIN_TEMPLATE; context++)
     if (valid[context]) return begin_element(s, lexer, name, context);
   return false;
 }
@@ -1939,6 +2148,8 @@ static bool scan_structure(Scanner *s, TSLexer *lexer, const bool *valid) {
         : lexer->lookahead == '>'        ? EMPTY_END_NAME
                                          : BAD_END_OPEN;
       bool text = token == INVALID_OPEN || token == UNFINISHED_OPEN;
+      if (token == UNFINISHED_OPEN && valid[DOCTYPE_EOF])
+        return emit(lexer, DOCTYPE_EOF);
       if (text && section)
         return document_section(s, lexer, valid, TAG_other, false, false);
       if (!valid[token]) return !section && text_boundary(s, lexer, valid);
@@ -1948,14 +2159,14 @@ static bool scan_structure(Scanner *s, TSLexer *lexer, const bool *valid) {
       return emit(lexer, token);
     }
     if (!read_label(lexer, &name)) {
-      ts_free(name.bytes);
+      ts_free(name.overflow);
       return false;
     }
   }
   bool result = section
     ? document_section(s, lexer, valid, name.tag, closing, eof)
     : element_boundary(s, lexer, valid, &name, closing, eof);
-  ts_free(name.bytes);
+  ts_free(name.overflow);
   return result;
 }
 
@@ -2100,6 +2311,7 @@ tree_sitter_html_external_scanner_serialize(void *payload, char *buffer) {
   *buffer++ = (char)flags;
   *buffer++ = (char)s->region;
   *buffer++ = (char)s->html_end;
+  *buffer++ = (char)s->template_mode;
   memcpy(buffer, s->present, TAG_BYTES);
   buffer += TAG_BYTES;
   char *entries = buffer;
@@ -2116,6 +2328,7 @@ tree_sitter_html_external_scanner_serialize(void *payload, char *buffer) {
     buffer == entries &&
     !s->region &&
     !s->html_end &&
+    !s->template_mode &&
     !s->arbitrary_depth &&
     !flags &&
     !s->scope &&
@@ -2153,7 +2366,7 @@ void tree_sitter_html_external_scanner_deserialize(
   Scanner *s = payload;
   if (!s) return;
   memset(s, 0, offsetof(Scanner, owner_cache));
-  if (size < 5 + TAG_BYTES || size > TREE_SITTER_SERIALIZATION_BUFFER_SIZE)
+  if (size < 6 + TAG_BYTES || size > TREE_SITTER_SERIALIZATION_BUFFER_SIZE)
     return;
   const char *end = buffer + size;
   memcpy(&s->scope, buffer, 2);
@@ -2166,6 +2379,7 @@ void tree_sitter_html_external_scanner_deserialize(
   s->script = (uint8_t)*buffer++ & 3;
   s->region = (uint8_t)*buffer++;
   s->html_end = (uint8_t)*buffer++;
+  s->template_mode = (uint8_t)*buffer++;
   const uint8_t *present = (const uint8_t *)buffer;
   buffer += TAG_BYTES;
   for (unsigned group = 0; group < TAG_BYTES; group++) {
@@ -2297,9 +2511,9 @@ bool tree_sitter_html_external_scanner_scan(
     return emit(lexer, token);
   }
   if (valid[TAG_FULL_NAME] && alpha(lexer->lookahead))
-    return scan_name(s, lexer, true);
+    return scan_name(s, lexer, true, false);
   if (valid[ATTR_FULL_NAME] && !lexer->eof(lexer) && !tag_end(lexer->lookahead))
-    return scan_name(s, lexer, false);
+    return scan_name(s, lexer, false, valid[DUPLICATE_NAME_EOF]);
   if (valid[BOGUS_EOF] && lexer->eof(lexer)) return emit(lexer, BOGUS_EOF);
   if (
     valid[ATTR_GAP] &&
@@ -2314,8 +2528,7 @@ bool tree_sitter_html_external_scanner_scan(
     !lexer->eof(lexer) &&
     !space(lexer->lookahead) &&
     lexer->lookahead != '>' &&
-    lexer->lookahead != '"' &&
-    lexer->lookahead != 39
+    !is_quote(lexer->lookahead)
   )
     return emit(lexer, BARE_BEGIN);
   if (valid[DOCTYPE_NO_GAP] && !space(lexer->lookahead))
@@ -2331,22 +2544,8 @@ bool tree_sitter_html_external_scanner_scan(
       lexer,
       lexer->eof(lexer) ? DOCTYPE_NAME_EOF : DOCTYPE_NAME_ABSENT
     );
-  if (
-    valid[DOCTYPE_NAME] &&
-    !space(lexer->lookahead) &&
-    lexer->lookahead != '>' &&
-    !lexer->eof(lexer)
-  ) {
-    unsigned length = take_prefix(lexer, "html", true);
-    if (
-      length == 4 &&
-      (lexer->eof(lexer) || space(lexer->lookahead) || lexer->lookahead == '>')
-    ) {
-      lexer->mark_end(lexer);
-      return emit(lexer, DOCTYPE_NAME);
-    }
-    return faulty_lexeme(s, lexer, INVALID_DOCTYPE, length, true);
-  }
+  if ((valid[DOCTYPE_NAME] || valid[DOCTYPE_JUNK]) && !doctype_word_end(lexer))
+    return scan_doctype_word(s, lexer, valid[DOCTYPE_NAME]);
   if (
     (valid[DOCTYPE_EXTENSION] || valid[SECOND_ID]) && space(lexer->lookahead)
   ) {
@@ -2354,16 +2553,14 @@ bool tree_sitter_html_external_scanner_scan(
     if (lexer->lookahead == '>' || lexer->eof(lexer)) return false;
     return valid[DOCTYPE_EXTENSION]
       ? emit(lexer, DOCTYPE_EXTENSION)
-      : (lexer->lookahead == 39 || lexer->lookahead == '"') &&
-        emit(lexer, SECOND_ID);
+      : is_quote(lexer->lookahead) && emit(lexer, SECOND_ID);
   }
-  if (valid[SECOND_ID] && (lexer->lookahead == 39 || lexer->lookahead == '"'))
+  if (valid[SECOND_ID] && is_quote(lexer->lookahead))
     return emit(lexer, SECOND_ID);
   if (valid[PI_TARGET_EOF] && lexer->eof(lexer))
     return emit(lexer, PI_TARGET_EOF);
   if (
-    (valid[PUBLIC_VALUE] || valid[SYSTEM_VALUE]) &&
-    (lexer->lookahead == 39 || lexer->lookahead == '"')
+    (valid[PUBLIC_VALUE] || valid[SYSTEM_VALUE]) && is_quote(lexer->lookahead)
   ) {
     int32_t quote = lexer->lookahead;
     advance(lexer);
@@ -2379,37 +2576,15 @@ bool tree_sitter_html_external_scanner_scan(
     return emit(lexer, complete && !legacy ? BAD_SYSTEM_VALUE : SYSTEM_VALUE);
   }
   if (valid[ID_NO_GAP] && !space(lexer->lookahead))
-    return emit(
-      lexer,
-      lexer->lookahead == 39 || lexer->lookahead == '"' ? ID_GAP : ID_NO_GAP
-    );
+    return emit(lexer, is_quote(lexer->lookahead) ? ID_GAP : ID_NO_GAP);
   if (valid[ID_MISSING] && (lexer->eof(lexer) || lexer->lookahead == '>'))
     return emit(lexer, lexer->eof(lexer) ? ID_EOF : ID_MISSING);
   if (valid[ID_QUOTE_ABSENT] && (lexer->lookahead == '>' || lexer->eof(lexer)))
     return emit(lexer, lexer->eof(lexer) ? ID_QUOTE_EOF : ID_QUOTE_ABSENT);
   if (
-    valid[DOCTYPE_JUNK] &&
-    !lexer->eof(lexer) &&
-    !space(lexer->lookahead) &&
-    lexer->lookahead != '>'
-  ) {
-    unsigned token =
-      fold(lexer->lookahead) == 'p' ? PUBLIC_KEYWORD : SYSTEM_KEYWORD;
-    unsigned n =
-      take_prefix(lexer, token == PUBLIC_KEYWORD ? "public" : "system", true);
-    if (n == 6) {
-      lexer->mark_end(lexer);
-      return emit(lexer, token);
-    }
-    return faulty_lexeme(s, lexer, DOCTYPE_JUNK, n, false);
-  }
-  if (
     (valid[DOCTYPE_TRAILING] || valid[DOCTYPE_UNQUOTED]) &&
-    !lexer->eof(lexer) &&
-    !space(lexer->lookahead) &&
-    lexer->lookahead != '>' &&
-    (!valid[DOCTYPE_UNQUOTED] ||
-      (lexer->lookahead != 39 && lexer->lookahead != '"'))
+    !doctype_word_end(lexer) &&
+    (!valid[DOCTYPE_UNQUOTED] || !is_quote(lexer->lookahead))
   ) {
     return faulty_lexeme(
       s,
@@ -2420,7 +2595,7 @@ bool tree_sitter_html_external_scanner_scan(
     );
   }
   if (valid[ID_SINGLE_TEXT] || valid[ID_DOUBLE_TEXT] || valid[BOGUS_TEXT]) {
-    int32_t quote = valid[ID_SINGLE_TEXT] ? 39
+    int32_t quote = valid[ID_SINGLE_TEXT] ? '\''
       : valid[ID_DOUBLE_TEXT]             ? '"'
                                           : '>';
     if (
@@ -2510,7 +2685,7 @@ bool tree_sitter_html_external_scanner_scan(
     return lexer->lookahead == '=' && emit(lexer, HAS_ASSIGNMENT);
   }
   if (bad_input(lexer) && (valid[NULL_SOURCE] || valid[DECODE_ERROR])) {
-    if (valid[DATA_TEXT] && lexer->lookahead != 0)
+    if ((valid[DATA_TEXT] || valid[CDATA_END]) && lexer->lookahead != 0)
       s->frameset_disallowed = true;
     return input_issue(lexer);
   }
@@ -2765,7 +2940,7 @@ static bool plan_owners(Scanner *s, TSLexer *lexer) {
         ((scan.label.frame >> TAG_BITS) & 3) != HTML_SPACE
       )
     );
-  ts_free(first.bytes);
+  ts_free(first.overflow);
   seek(&input, 0);
   if (ok) ok = trace_element(&scan, &input);
   if (ok) {
