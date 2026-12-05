@@ -3,13 +3,11 @@ import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { npmArchive, root, run } from "../support/build.js";
+import { npmArchive, root, run, runNpm } from "../support/build.js";
 
 test("an npm tarball builds and exposes the HTML language, node types and query", () => {
   const directory = mkdtempSync(join(tmpdir(), "tree-sitter-html-node-"));
   try {
-    const npm = process.env.npm_execpath;
-    assert.ok(npm, "Run through npm exec.");
     const tarball = npmArchive(directory);
     writeFileSync(
       join(directory, "package.json"),
@@ -22,17 +20,17 @@ test("an npm tarball builds and exposes the HTML language, node types and query"
         },
       }),
     );
-    run(process.execPath, [npm, "install", tarball], directory);
+    runNpm(["install", tarball], directory);
     copyFileSync(
       join(root, "test/bindings.test.js"),
       join(directory, "bindings.test.js"),
     );
     const output = run(
       process.execPath,
-      ["--test", "--test-reporter=tap", "bindings.test.js"],
+      ["--test-reporter=tap", "bindings.test.js"],
       directory,
     );
-    assert.match(output, /^# pass 1$/m);
+    assert.match(output, /^# pass [1-9][0-9]*$/m);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

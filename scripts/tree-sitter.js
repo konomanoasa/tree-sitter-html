@@ -44,14 +44,6 @@ export function runTreeSitter(args, options = {}) {
   });
 }
 
-export function buildParser(output) {
-  mkdirSync(dirname(output), { recursive: true });
-  const result = runTreeSitter(["build", "--output", output, root]);
-  if (result.error) throw result.error;
-  if (result.status !== 0)
-    throw new Error(result.stderr || result.stdout || "Parser build failed.");
-}
-
 function tokenHeader(externals) {
   const names = externals.map(({ name }) =>
     name.replace(/^_/, "").toUpperCase(),
@@ -128,30 +120,42 @@ export function generateParsers(outputRoot = root) {
   writeFileSync(join(src, "tokens.h"), tokenHeader(grammar.externals));
 }
 
+export function buildParser(output) {
+  mkdirSync(dirname(output), { recursive: true });
+  const result = runTreeSitter(["build", "--output", output, root]);
+  if (result.error) throw result.error;
+  if (result.status !== 0)
+    throw new Error(result.stderr || result.stdout || "Parser build failed.");
+}
+
 function testCorpus(args) {
+  const update = args.some(
+    (arg) => arg === "--update" || /^-[dD0rh]*u/.test(arg),
+  );
   if (
+    !update &&
     args.some(
       (arg) =>
-        ["--update", "--debug-graph", "--open-log"].includes(arg) ||
-        /^-[d0rh]*[uD]/.test(arg),
+        ["--debug-graph", "--open-log"].includes(arg) || /^-[d0rh]*D/.test(arg),
     )
-  )
-    throw new Error(
-      "Use tree-sitter test directly to keep updates or debug output.",
-    );
+  ) {
+    throw new Error("Use tree-sitter test directly to keep debug output.");
+  }
   const directory = mkdtempSync(join(tmpdir(), "html-corpus-"));
   try {
-    for (const path of [
-      "grammar.js",
-      "package.json",
-      "queries",
-      "src",
-      "test/corpus",
-      "tree-sitter.json",
-    ])
-      cpSync(join(root, path), join(directory, path), { recursive: true });
+    if (!update) {
+      for (const path of [
+        "grammar.js",
+        "package.json",
+        "queries",
+        "src",
+        "test/corpus",
+        "tree-sitter.json",
+      ])
+        cpSync(join(root, path), join(directory, path), { recursive: true });
+    }
     const result = runTreeSitter(["test", ...args], {
-      cwd: directory,
+      cwd: update ? root : directory,
       env: {
         TREE_SITTER_LIBDIR: join(directory, "lib"),
         TREE_SITTER_DIR: join(directory, "config"),
@@ -216,6 +220,9 @@ if (import.meta.main) {
       stdio: "inherit",
     });
     if (result.error) throw result.error;
+    if (result.signal) {
+      process.stderr.write(`ts_query_ls terminated by ${result.signal}.\n`);
+    }
     process.exitCode = result.status ?? 1;
   } else {
     const result = runTreeSitter(args, {

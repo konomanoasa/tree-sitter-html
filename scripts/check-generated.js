@@ -138,8 +138,8 @@ function reportParserMetrics(generatedRoot) {
   }
 }
 
-function main(arguments_) {
-  if (arguments_.length !== 0) {
+function main(args) {
+  if (args.length !== 0) {
     throw new Error("Usage: node scripts/check-generated.js");
   }
 

@@ -6,7 +6,7 @@
       "title": "HTML",
       "scope": "text.html",
       "path": ".",
-      "file-types": ["html", "htm"],
+      "file-types": ["html"],
       "injection-regex": "^html$",
       "highlights": "queries/highlights.scm",
       "external-files": ["src/entities.h", "src/tags.json", "src/tokens.h"]

@@ -9,22 +9,7 @@ export const configuration = JSON.parse(
 );
 export const checkMetadata = !process.env.CI || process.platform === "darwin";
 const buildTimeoutMs = 180_000;
-const outputLimitBytes = 16 * 1024 * 1024;
-
-export function run(command, args, cwd = root) {
-  const env = { ...process.env };
-  delete env.NODE_TEST_CONTEXT;
-  const result = spawnSync(command, args, {
-    cwd,
-    env,
-    encoding: "utf8",
-    timeout: buildTimeoutMs,
-    maxBuffer: outputLimitBytes,
-  });
-  assert.ifError(result.error);
-  assert.equal(result.status, 0, result.stdout + result.stderr);
-  return result.stdout;
-}
+const commandOutputBytes = 16 * 1024 * 1024;
 
 export function assertMetadata(version, description, license, repository) {
   const metadata = configuration.metadata;
@@ -34,13 +19,31 @@ export function assertMetadata(version, description, license, repository) {
   assert.equal(repository, metadata.links.repository);
 }
 
-export function npmArchive(directory) {
+export function run(command, args, cwd = root) {
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const result = spawnSync(command, args, {
+    cwd,
+    env,
+    encoding: "utf8",
+    timeout: buildTimeoutMs,
+    maxBuffer: commandOutputBytes,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  return result.stdout;
+}
+
+export function runNpm(args, cwd = root) {
   const npm = process.env.npm_execpath;
   assert.ok(npm, "Run distribution checks through npm exec.");
+  return run(process.execPath, [npm, ...args], cwd);
+}
+
+export function npmArchive(directory) {
   const [archive] = Object.values(
     JSON.parse(
-      run(process.execPath, [
-        npm,
+      runNpm([
         "pack",
         "--json",
         "--ignore-scripts",

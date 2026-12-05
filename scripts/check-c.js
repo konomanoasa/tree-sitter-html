@@ -21,7 +21,7 @@ const contract = "test/scanner.test.c";
 const sources = [scanner, contract];
 const options = Object.freeze({ cwd: root, stdio: "inherit" });
 
-function checkTokenOrder(directory) {
+function checkExternalTokenOrder(directory) {
   const grammar = JSON.parse(
     readFileSync(join(root, "src/grammar.json"), "utf8"),
   );
@@ -41,7 +41,7 @@ function checkTokenOrder(directory) {
   );
 }
 
-function checkAllocator(directory) {
+function checkAllocatorSymbols(directory) {
   const object = join(directory, "scanner.o");
   execFileSync(
     clang,
@@ -85,7 +85,7 @@ function main() {
           ["--log=error", "--tweaks=", `--check=${source}`],
           options,
         );
-      checkAllocator(directory);
+      checkAllocatorSymbols(directory);
       execFileSync(
         `${llvm}clang-format`,
         ["--dry-run", "--Werror", ...sources],
@@ -93,7 +93,7 @@ function main() {
       );
       return;
     }
-    checkTokenOrder(directory);
+    checkExternalTokenOrder(directory);
     const sanitizer =
       mode === "--sanitize"
         ? [

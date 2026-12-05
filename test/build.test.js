@@ -36,7 +36,7 @@ test("package metadata identifies the same HTML grammar and release", {
     rust: true,
     swift: false,
   });
-  assert.deepEqual(config.grammars[0]["file-types"], ["html", "htm"]);
+  assert.deepEqual(config.grammars[0]["file-types"], ["html"]);
 });
 
 test("regeneration reproduces the committed ABI parser and public node metadata", {

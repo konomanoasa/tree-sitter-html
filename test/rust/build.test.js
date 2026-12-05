@@ -73,7 +73,7 @@ test("Cargo and npm archives build the language and query", () => {
         ],
         sourceRoot,
       );
-      assert.match(output, /^test result: ok[.] 1 passed;/m);
+      assert.match(output, /^test result: ok[.] [1-9][0-9]* passed;/m);
     }
   } finally {
     rmSync(directory, { recursive: true, force: true });
