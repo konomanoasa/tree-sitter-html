@@ -24,9 +24,9 @@ test("a legacy image name, duplicate attributes and references retain their high
     ["tag", "IMAGE"],
     ["tag.attribute", "id"],
     ["operator", "="],
-    ["string", '"'],
+    ["punctuation.delimiter", '"'],
     ["string", "x"],
-    ["string", '"'],
+    ["punctuation.delimiter", '"'],
     ["tag.attribute", "ID"],
     ["operator", "="],
     ["character.special", "&"],
@@ -54,7 +54,7 @@ test("malformed composite names highlight their written parts around input error
 
 test("comment and foreign CDATA delimiters use their owning context", () => {
   assert.deepEqual(
-    captures("<!--a--></!b><svg><![CDATA[<b>]]></svg>").filter(
+    captures("<!--a--></!b><?><svg><![CDATA[<b>]]></svg>").filter(
       ([capture]) =>
         capture === "comment" || capture === "punctuation.delimiter",
     ),
@@ -64,6 +64,8 @@ test("comment and foreign CDATA delimiters use their owning context", () => {
       ["comment", "-->"],
       ["comment", "</"],
       ["comment", "!b"],
+      ["comment", ">"],
+      ["comment", "<?"],
       ["comment", ">"],
       ["punctuation.delimiter", "<![CDATA["],
       ["punctuation.delimiter", "]]>"],

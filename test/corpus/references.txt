@@ -27,31 +27,6 @@ RCDATA recognizes named references and RAWTEXT retains their spelling
           name: (tag_name))))))
 
 ==================
-Unknown names and surrogate numeric references keep their source
-==================
-<!doctype html><body>&unknown;&#xD800;
----
-
-(document
-  (doctype
-    name: (doctype_name))
-  document_element: (implied_html
-    head: (implied_head)
-    body: (element
-      start_tag: (start_tag
-        name: (tag_name))
-      (character_reference
-        issue: (syntax_issue
-          (invalid_syntax
-            (unknown_named_character_reference
-              (reference_name)))))
-      (character_reference
-        issue: (syntax_issue
-          (invalid_syntax
-            (surrogate_character_reference
-              (reference_digits))))))))
-
-==================
 An ambiguous ampersand inside an attribute stays literal
 ==================
 <!doctype html><body><img alt="&ampx">
@@ -81,21 +56,61 @@ Whitespace references preserve document sections and the open column group
 ---
 
 (document
-  (character_reference name: (reference_name))
-  (doctype name: (doctype_name))
+  (character_reference
+    name: (reference_name))
+  (doctype
+    name: (doctype_name))
   document_element: (implied_html
     head: (element
-      start_tag: (start_tag name: (tag_name))
-      (character_reference digits: (reference_digits))
-      (element start_tag: (start_tag name: (tag_name)))
-      end_tag: (end_tag name: (tag_name)))
-    (character_reference name: (reference_name))
-    body: (element
-      start_tag: (start_tag name: (tag_name))
+      start_tag: (start_tag
+        name: (tag_name))
+      (character_reference
+        digits: (reference_digits))
       (element
-        start_tag: (start_tag name: (tag_name))
+        start_tag: (start_tag
+          name: (tag_name)))
+      end_tag: (end_tag
+        name: (tag_name)))
+    (character_reference
+      name: (reference_name))
+    body: (element
+      start_tag: (start_tag
+        name: (tag_name))
+      (element
+        start_tag: (start_tag
+          name: (tag_name))
         (element
-          start_tag: (start_tag name: (tag_name))
-          (character_reference digits: (reference_digits))
-          (element start_tag: (start_tag name: (tag_name))))
-        end_tag: (end_tag name: (tag_name))))))
+          start_tag: (start_tag
+            name: (tag_name))
+          (character_reference
+            digits: (reference_digits))
+          (element
+            start_tag: (start_tag
+              name: (tag_name))))
+        end_tag: (end_tag
+          name: (tag_name))))))
+
+==================
+Unknown names and surrogate numeric references keep their source
+==================
+<!doctype html><body>&unknown;&#xD800;
+---
+
+(document
+  (doctype
+    name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (element
+      start_tag: (start_tag
+        name: (tag_name))
+      (character_reference
+        issue: (syntax_issue
+          (invalid_syntax
+            (unknown_named_character_reference
+              (reference_name)))))
+      (character_reference
+        issue: (syntax_issue
+          (invalid_syntax
+            (surrogate_character_reference
+              (reference_digits))))))))

@@ -6,23 +6,17 @@ import { test } from "node:test";
 import { buildParser, runTreeSitter } from "../scripts/tree-sitter.js";
 import { createParser } from "./support/parser.js";
 
-test("UTF-8 byte ranges retain a leading BOM, CRLF, and distinct malformed bytes", () => {
+function createUtf8Parser(t) {
   const directory = mkdtempSync(join(tmpdir(), "html-cst-"));
-  try {
-    const library = join(
-      directory,
-      process.platform === "win32" ? "html.dll" : "html.so",
-    );
-    buildParser(library);
-    const file = join(directory, "input.html");
-    writeFileSync(
-      file,
-      Buffer.concat([
-        Buffer.from("\uFEFF<!doctype html>\r\n<p>é"),
-        Buffer.from([255, 0]),
-        Buffer.from("B</p>"),
-      ]),
-    );
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const library = join(
+    directory,
+    process.platform === "win32" ? "html.dll" : "html.so",
+  );
+  buildParser(library);
+  const file = join(directory, "input.html");
+  return (bytes, edit = "") => {
+    writeFileSync(file, bytes);
     const result = runTreeSitter([
       "parse",
       "--encoding",
@@ -33,18 +27,269 @@ test("UTF-8 byte ranges retain a leading BOM, CRLF, and distinct malformed bytes
       "--lang-name",
       "html",
       file,
+      ...(edit ? ["--edits", edit] : []),
     ]);
     assert.ifError(result.error);
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /^0:3 +. 1:12 +document$/m);
-    assert.match(result.stdout, /^0:18 +. 1:0 +text$/m);
-    assert.match(result.stdout, /^1:3 +. 1:5 +text `é`$/m);
-    assert.match(result.stdout, /^1:5 +. 1:6 +invalid_encoding /m);
-    assert.match(result.stdout, /^1:6 +. 1:7 +unexpected_null_character /m);
-    assert.match(result.stdout, /^1:7 +. 1:8 +text `B`$/m);
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
+    return result.stdout;
+  };
+}
+
+function syntaxIssues(cst) {
+  return Array.from(
+    cst.matchAll(
+      /^0:([0-9]+) +- 0:([0-9]+) +(incomplete_syntax|invalid_syntax)\n0:[0-9]+ +- 0:[0-9]+ +([a-z_]+)/gm,
+    ),
+    ([, from, to, kind, reason]) => [Number(from), Number(to), kind, reason],
+  );
+}
+
+test("UTF-8 byte ranges retain a leading BOM, CRLF, and distinct malformed bytes", (t) => {
+  const parse = createUtf8Parser(t);
+  const cst = parse(
+    Buffer.concat([
+      Buffer.from("\uFEFF<!doctype html>\r\n<p>é"),
+      Buffer.from([255, 0]),
+      Buffer.from("B</p>"),
+    ]),
+  );
+  assert.match(cst, /^0:3 +. 1:12 +document$/m);
+  assert.match(cst, /^0:18 +. 1:0 +text$/m);
+  assert.match(cst, /^1:3 +. 1:5 +text `é`$/m);
+  assert.match(cst, /^1:5 +. 1:6 +invalid_encoding /m);
+  assert.match(cst, /^1:6 +. 1:7 +unexpected_null_character /m);
+  assert.match(cst, /^1:7 +. 1:8 +text `B`$/m);
+});
+
+test("processing instruction issues cover the offending UTF-8 character or the EOF position", (t) => {
+  const parse = createUtf8Parser(t);
+  const first = "invalid_first_character_of_processing_instruction_target";
+  const later = "invalid_processing_instruction_target";
+  const eof = "eof_in_processing_instruction";
+  const prefix = "<!doctype html>";
+  for (const { input, reason, at, width } of [
+    { input: "<?>", reason: first, at: 2, width: 1 },
+    { input: "<??>", reason: first, at: 2, width: 1 },
+    { input: "<?1x>", reason: first, at: 2, width: 1 },
+    { input: "<?é?>", reason: first, at: 2, width: 2 },
+    { input: "<?𐀀x>", reason: first, at: 2, width: 4 },
+    { input: "<? x>", reason: first, at: 2, width: 1 },
+    { input: "<?a!xyz>", reason: later, at: 3, width: 1 },
+    { input: "<?a-é?>", reason: later, at: 4, width: 2 },
+    { input: "<?", reason: eof, at: 2, width: 0 },
+    { input: "<?abc", reason: eof, at: 5, width: 0 },
+    { input: "<?abc data?", reason: eof, at: 11, width: 0 },
+    {
+      input: "<?XML?>",
+      reason: "disallowed_processing_instruction_target",
+      at: 2,
+      width: 3,
+    },
+    {
+      input: Buffer.from([60, 63, 255, 62]),
+      reason: "invalid_encoding",
+      at: 2,
+      width: 1,
+    },
+    {
+      input: Buffer.from([60, 63, 97, 255, 62]),
+      reason: "invalid_encoding",
+      at: 3,
+      width: 1,
+    },
+  ]) {
+    const cst = parse(Buffer.concat([Buffer.from(prefix), Buffer.from(input)]));
+    const from = prefix.length + at;
+    assert.deepEqual(
+      syntaxIssues(cst),
+      [
+        [
+          from,
+          from + width,
+          reason === eof ? "incomplete_syntax" : "invalid_syntax",
+          reason,
+        ],
+      ],
+      String(input),
+    );
   }
+  const newline = parse(Buffer.from("<?\r\nx>"));
+  assert.match(
+    newline,
+    /^0:2 +- 1:0 +invalid_first_character_of_processing_instruction_target/m,
+  );
+  assert.match(newline, /^1:0 +- 1:1 +comment_text `x`/m);
+});
+
+test("malformed UTF-8 preserves document sections and frameset eligibility", (t) => {
+  const parse = createUtf8Parser(t);
+  const doctype = "<!doctype html>";
+  const truncated = Buffer.from([0xe3, 0x81]);
+  const eof = parse(truncated);
+  assert.match(eof, /document\n[^\n]+issue: syntax_issue/);
+  assert.match(eof, /^0:0 +- 0:2 +invalid_encoding /m);
+  assert.match(eof, /^0:2 +- 0:2 +incomplete_syntax\n[^\n]+missing_doctype$/m);
+  assert.equal(
+    parse(truncated, `2 0 ${doctype}`),
+    parse(Buffer.concat([truncated, Buffer.from(doctype)])),
+  );
+  for (const [before, after, replacementIssue] of [
+    ["", doctype, "misplaced_doctype"],
+    [doctype, "<html></html>", "unexpected_start_tag"],
+    [`${doctype}<html>`, "<head></head>", "unexpected_start_tag"],
+    [`${doctype}<head>`, "</head>", "unexpected_end_tag"],
+    [`${doctype}<head><noscript>`, "</noscript></head>", "missing_end_tag"],
+    [
+      `${doctype}<head></head>`,
+      "<frameset></frameset>",
+      "unexpected_start_tag",
+    ],
+    [`${doctype}<p>`, "<frameset></frameset>", "unexpected_start_tag"],
+    [
+      `${doctype}<table><colgroup>`,
+      "<col></colgroup></table>",
+      "misplaced_table_text",
+    ],
+    [
+      `${doctype}<svg><![CDATA[`,
+      "]]></svg><frameset></frameset>",
+      "unexpected_start_tag",
+    ],
+  ]) {
+    const start = Buffer.byteLength(before);
+    const bytes = Buffer.concat([
+      Buffer.from(before),
+      Buffer.from([0xff]),
+      Buffer.from(after),
+    ]);
+    const cst = parse(bytes);
+    assert.equal(cst.match(/issue: syntax_issue/g)?.length, 1, before + after);
+    assert.match(
+      cst,
+      new RegExp(`^0:${start} +- 0:${start + 1} +invalid_encoding `, "m"),
+    );
+    const replacement = parse(Buffer.from(`${before}�${after}`));
+    assert.ok(replacement.includes(replacementIssue), before + after);
+    assert.equal(parse(bytes, `${start} 1 �`), replacement);
+  }
+});
+
+test("table text uses decoded characters on both sides of malformed UTF-8", (t) => {
+  const parse = createUtf8Parser(t);
+  const start = Buffer.from("<!doctype html><table> ");
+  const bad = Buffer.concat([start, Buffer.from([0xff, 0xff])]);
+  const encoding = [23, 25, "invalid_syntax", "invalid_encoding"];
+  const blank = Buffer.concat([bad, Buffer.from(" &Tab;</table>")]);
+  assert.deepEqual(syntaxIssues(parse(blank)), [encoding]);
+  const mixed = parse(Buffer.concat([bad, Buffer.from(" x</table>")]));
+  assert.deepEqual(syntaxIssues(mixed), [
+    [22, 23, "invalid_syntax", "misplaced_table_text"],
+    encoding,
+    [25, 27, "invalid_syntax", "misplaced_table_text"],
+  ]);
+  assert.equal(parse(blank, "26 5 x"), mixed);
+  const prefix = Buffer.concat([bad, Buffer.from(" &Tab")]);
+  assert.deepEqual(syntaxIssues(parse(prefix)), [
+    [22, 23, "incomplete_syntax", "misplaced_table_text"],
+    encoding,
+    [25, 26, "incomplete_syntax", "misplaced_table_text"],
+    [26, 30, "incomplete_syntax", "misplaced_table_text"],
+    [30, 30, "incomplete_syntax", "missing_end_tag"],
+  ]);
+  assert.equal(parse(prefix, "30 0 ;</table>"), parse(blank));
+});
+
+test("malformed UTF-8 preserves the document tail until the next decoded content", (t) => {
+  const parse = createUtf8Parser(t);
+  const issues = (cst) =>
+    Array.from(
+      cst.matchAll(
+        /^0:([0-9]+) +- 0:([0-9]+) +(invalid_encoding|content_after_body)/gm,
+      ),
+      ([, start, end, reason]) => [reason, Number(start), Number(end)],
+    );
+  for (const section of [
+    "<body></body>",
+    "<body></body></html>",
+    "<frameset></frameset>",
+    "<frameset></frameset></html>",
+    "<body><div></body>",
+    "<body><div></html>",
+  ]) {
+    const prefix = Buffer.from(`<!doctype html>${section}`);
+    const bad = Buffer.concat([prefix, Buffer.from([0xff])]);
+    const encoding = ["invalid_encoding", prefix.length, bad.length];
+    assert.deepEqual(issues(parse(bad)), [encoding], section);
+    for (const tail of ["x", " <!--c-->&Tab;x"]) {
+      const bytes = Buffer.concat([bad, Buffer.from(tail)]);
+      const fresh = parse(bytes);
+      assert.deepEqual(
+        issues(fresh),
+        [encoding, ["content_after_body", bytes.length - 1, bytes.length]],
+        section,
+      );
+      assert.equal(parse(bad, `${bad.length} 0 ${tail}`), fresh, section);
+    }
+    const replacement = parse(Buffer.concat([prefix, Buffer.from("�")]));
+    assert.deepEqual(
+      issues(replacement),
+      [["content_after_body", prefix.length, prefix.length + 3]],
+      section,
+    );
+    assert.equal(parse(bad, `${prefix.length} 1 �`), replacement, section);
+  }
+});
+
+test("a UTF-8 edit after the first byte of a character updates decisions on its decoding", (t) => {
+  const parse = createUtf8Parser(t);
+  for (const { before, edit, after, expected } of [
+    {
+      before: Buffer.from([0xef, 0xbf, 0xbe]),
+      edit: "1 2",
+      after: Buffer.from([0xef]),
+      expected: [
+        [0, 1, "invalid_syntax", "invalid_encoding"],
+        [1, 1, "incomplete_syntax", "missing_doctype"],
+      ],
+    },
+    {
+      before: Buffer.from("<!doctype html><head>\uFDD0</head>"),
+      edit: "22 1",
+      after: Buffer.concat([
+        Buffer.from("<!doctype html><head>"),
+        Buffer.from([0xef, 0x90]),
+        Buffer.from("</head>"),
+      ]),
+      expected: [[21, 23, "invalid_syntax", "invalid_encoding"]],
+    },
+    {
+      before: Buffer.from("<!doctype html><table> \u00A0</table>"),
+      edit: "24 1",
+      after: Buffer.concat([
+        Buffer.from("<!doctype html><table> "),
+        Buffer.from([0xc2]),
+        Buffer.from("</table>"),
+      ]),
+      expected: [[23, 24, "invalid_syntax", "invalid_encoding"]],
+    },
+  ]) {
+    const fresh = parse(after);
+    assert.deepEqual(syntaxIssues(fresh), expected, edit);
+    assert.equal(parse(before, edit), fresh, edit);
+  }
+});
+
+test("a UTF-8 edit after the html end tag can enable a replacement frameset", (t) => {
+  const parse = createUtf8Parser(t);
+  const prefix = Buffer.from("<!doctype html></body></html>");
+  const suffix = Buffer.from("<frameset></frameset>x");
+  const valid = Buffer.concat([prefix, Buffer.from("é"), suffix]);
+  const truncated = Buffer.concat([prefix, Buffer.from([0xc3]), suffix]);
+  assert.match(parse(valid), /body: implied_body/);
+  const replaced = parse(truncated);
+  assert.match(replaced, /body: element/);
+  assert.match(replaced, /invalid_encoding/);
+  assert.equal(parse(valid, `${prefix.length + 1} 1`), replaced);
 });
 
 test("the document element exposes a start tag only when html is explicit", () => {
@@ -82,6 +327,8 @@ test("field lookup returns the first direct child that owns the field", () => {
     "<!doctype html><table><div/><tr><td><svg><desc><br></desc></svg></table>",
     '<?xml?><!doctype html PUBLIC "id" "system"><p>a</q v=1>z',
     "<!doctype html><!--x<!--y--><div><b></b>",
+    "<form><div></form></body></html></div>",
+    "<p></body><!--c--></html>x</p>",
   ]) {
     const root = createParser().parse(source).rootNode;
     assert.ok(!root.hasError, source);

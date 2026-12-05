@@ -91,18 +91,73 @@ static void round_trip(const Scanner *input) {
   tree_sitter_html_external_scanner_deserialize(&restored, buffer, n);
   assert(
     restored.scope == input->scope &&
+    restored.start_name_issue == input->start_name_issue &&
     restored.script == input->script &&
     restored.template_mode == input->template_mode &&
+    restored.name_prefix == input->name_prefix &&
+    restored.pending_token == input->pending_token &&
     restored.ignore_select == input->ignore_select &&
     restored.frameset_root == input->frameset_root &&
     restored.form_pointer == input->form_pointer &&
-    restored.frameset_disallowed == input->frameset_disallowed
+    restored.detached_form == input->detached_form &&
+    restored.form_level == input->form_level &&
+    restored.form_floor == input->form_floor &&
+    restored.foreign_level == input->foreign_level &&
+    restored.foreign_floor == input->foreign_floor &&
+    !memcmp(
+      restored.form_names,
+      input->form_names,
+      sizeof(input->form_names)
+    ) &&
+    restored.tail_allows_html == input->tail_allows_html &&
+    restored.body_ended == input->body_ended &&
+    restored.tail_closes_html == input->tail_closes_html &&
+    restored.html_start == input->html_start &&
+    restored.resume_tag == input->resume_tag &&
+    restored.frameset_disallowed == input->frameset_disallowed &&
+    restored.non_quirks == input->non_quirks &&
+    restored.plaintext == input->plaintext
   );
   assert(memcmp(restored.open, input->open, sizeof(input->open)) == 0);
   assert(memcmp(restored.foreign, input->foreign, sizeof(input->foreign)) == 0);
   assert(memcmp(restored.present, input->present, sizeof(input->present)) == 0);
   assert(
     restored.region == input->region && restored.html_end == input->html_end
+  );
+  assert(
+    restored.format_order == input->format_order &&
+    restored.format_context == input->format_context
+  );
+  assert(restored.unchecked_formats == input->unchecked_formats);
+  assert(
+    restored.hint_skip == input->hint_skip &&
+    restored.change_left == input->change_left &&
+    restored.change_order.names == input->change_order.names &&
+    restored.change_order.open == input->change_order.open &&
+    restored.change_key == input->change_key &&
+    restored.change_width == input->change_width &&
+    restored.change_phase == input->change_phase &&
+    restored.change_contexts == input->change_contexts &&
+    restored.change_features == input->change_features &&
+    restored.change_rebuilt == input->change_rebuilt &&
+    restored.change_cycle == input->change_cycle &&
+    !memcmp(
+      restored.change_pattern,
+      input->change_pattern,
+      change_bytes(input)
+    ) &&
+    restored.change_period == input->change_period &&
+    restored.change_index == input->change_index &&
+    restored.change_skip == input->change_skip &&
+    restored.hint_remaining == input->hint_remaining &&
+    restored.hint_count == input->hint_count &&
+    restored.hint_template == input->hint_template &&
+    restored.hint_bits == input->hint_bits
+  );
+  assert(
+    restored.displaced_names == input->displaced_names &&
+    restored.reconstructed == input->reconstructed &&
+    !memcmp(restored.displaced, input->displaced, sizeof(input->displaced))
   );
   assert(restored.arbitrary_depth == input->arbitrary_depth);
   assert(
@@ -114,6 +169,12 @@ static void round_trip(const Scanner *input) {
   );
   assert(
     restored.label.frame == input->label.frame &&
+    !memcmp(
+      restored.label.form_words,
+      input->label.form_words,
+      sizeof(input->label.form_words)
+    ) &&
+    restored.label.form_word == input->label.form_word &&
     restored.label.fallback == input->label.fallback &&
     restored.label.following_start == input->label.following_start
   );
@@ -126,6 +187,7 @@ static void round_trip(const Scanner *input) {
   );
   assert(
     restored.owners.closing == input->owners.closing &&
+    restored.owners.prefix_match == input->owners.prefix_match &&
     restored.owners.owner == input->owners.owner &&
     restored.owners.previous == input->owners.previous &&
     restored.owners.step == input->owners.step &&
@@ -168,11 +230,28 @@ static void round_trip(const Scanner *input) {
 static void serialized_state_fits_in_every_lexical_phase(void) {
   Scanner s = {0};
   round_trip(&s);
-  s.scope = UINT16_MAX;
+  for (unsigned i = 1; i < 15; i++) {
+    s.displaced[i] = UINT32_MAX;
+    s.displaced_names |= (uint16_t)(1u << i);
+  }
+  s.reconstructed = 0x5554;
+  s.format_order = UINT64_C(0xedcba987654321);
+  s.format_context = format_lanes(s.reconstructed);
+  s.hint_skip = UINT32_MAX;
+  s.change_skip = UINT32_MAX;
+  s.change_left = UINT32_MAX;
+  s.change_period = 32;
+  s.change_index = 31;
+  memset(s.change_pattern, 255, 8);
+  s.unchecked_formats = UINT32_MAX;
+  round_trip(&s);
+  s.scope = SCOPE_MASK;
+  s.start_name_issue = RUBY_NAME;
   s.ignore_select = true;
   s.frameset_root = true;
   s.owners = (Owners){
     .owner = UINT32_MAX,
+    .prefix_match = true,
     .closing = UINT32_MAX,
     .previous = UINT32_MAX,
     .step = UINT32_MAX,
@@ -181,9 +260,22 @@ static void serialized_state_fits_in_every_lexical_phase(void) {
   };
   memset(s.owner_cache, 2, OWNER_BYTES);
   s.form_pointer = true;
+  s.detached_form = true;
+  s.form_level = UINT32_MAX;
+  s.form_floor = UINT32_MAX - 1;
+  s.foreign_level = UINT32_MAX;
+  s.foreign_floor = UINT32_MAX - 1;
+  for (unsigned i = 0; i < TAG_other; i++)
+    s.form_names[i / 64] |= UINT64_C(1) << (i % 64);
+  s.tail_allows_html = true;
+  s.resume_tag = 2;
   s.frameset_disallowed = true;
+  s.plaintext = true;
+  s.non_quirks = true;
   s.script = 2;
   s.template_mode = TEMPLATE_GROUP;
+  s.name_prefix = CAN_MATCH_END;
+  s.pending_token = TABLE_ELEMENT;
   s.arbitrary_depth = UINT32_MAX;
   for (unsigned i = 0; i < END_ANY; i++) s.end_depth[i] = UINT32_MAX;
   for (unsigned i = 0; i < TAG_other; i++) {
@@ -191,21 +283,32 @@ static void serialized_state_fits_in_every_lexical_phase(void) {
       s.open[i] = end_scope(&s, (enum Tag)i, false);
     set_open(&s, (enum Tag)i, false, i + 1);
   }
+  s.open[TAG_b] = FORMAT_ENDED;
   s.region = new_foreign_region(&s);
   assert(s.region == TAG_COUNT);
   s.html_end = TAG_template + 1;
   round_trip(&s);
+  s.hint_remaining = UINT32_MAX - 1;
+  s.hint_count = 32;
+  s.hint_template = true;
+  s.hint_bits = UINT64_MAX;
+  round_trip(&s);
+  s.hint_remaining = s.hint_count = 0;
+  s.hint_template = false;
+  s.hint_bits = 0;
   s.label = (Label){
     .frame = UINT64_MAX,
+    .form_word = FORM_WORDS,
     .stage = POPPING,
-    .scope_digit = 3,
+    .scope_digit = RESTORE_6 - RESTORE_0 + 1,
     .end_id = TAG_other,
-    .save = 127,
+    .save = SCOPE_MASK,
     .prepare_owner = true,
     .matches_other = true,
     .fallback = MISSING_END,
     .following_start = TAG_tbody + 1
   };
+  for (unsigned i = 0; i < FORM_WORDS; i++) s.label.form_words[i] = UINT64_MAX;
   for (s.owners.offset = 0; s.owners.offset <= OWNER_BYTES; s.owners.offset++)
     round_trip(&s);
   s.owners.offset = 0;
@@ -225,6 +328,24 @@ static void serialized_state_fits_in_every_lexical_phase(void) {
     s.remaining = s.base + i;
     round_trip(&s);
   }
+  s.change_key = CHANGE_CHOICES;
+  s.change_features = 2 * REBUILT_BIT - 1;
+  s.change_width = 1;
+  s.change_period = s.change_cycle =
+    (uint16_t)(8 * (sizeof(s.change_pattern) - choice_table_bytes(&s)));
+  s.change_index = s.change_cycle - 1;
+  s.change_contexts = UINT64_MAX;
+  s.change_rebuilt = true;
+  memset(s.change_pattern, 0x88, sizeof(s.change_pattern));
+  memset(s.change_pattern, 0x44, choice_table_bytes(&s) / 2);
+  fit_format_changes(&s);
+  assert(
+    s.change_features < 2 * REBUILT_BIT - 1 &&
+    !s.change_period &&
+    !s.change_cycle
+  );
+  assert(s.change_left == UINT32_MAX && slot_mask(s.change_pattern, 0) == 12);
+  round_trip(&s);
 }
 
 #ifdef TREE_SITTER_REUSE_ALLOCATOR
@@ -246,7 +367,101 @@ static void failed_growth_keeps_the_existing_allocation(void) {
 
 #endif
 
+static void missing_format_ranks_keep_only_unanimous_results(void) {
+  unsigned id = formatting_id(TAG_b);
+  Scanner choices = {
+    .change_key = CHANGE_CHOICES,
+    .change_contexts = UINT64_C(1) << id,
+    .change_left = 4,
+    .change_width = 4,
+    // First rank is partial; subsequent slots have no rank bits left.
+    .change_period = 1,
+    .change_pattern = {0xce, 0x49, 1}
+  };
+  round_trip(&choices);
+  assert(
+    next_format_result(&choices, NULL, TAG_b, STRAY_END) == NESTED_ELEMENT
+  );
+  assert(
+    next_format_result(&choices, NULL, TAG_b, STRAY_END) == RECONSTRUCTED_END
+  );
+  assert(next_format_result(&choices, NULL, TAG_b, STRAY_END) == STRAY_END);
+  assert(
+    next_format_result(&choices, NULL, TAG_b, STRAY_END) == NESTED_ELEMENT
+  );
+  assert(!choices.change_left);
+  assert(next_format_result(&choices, NULL, TAG_b, STRAY_END) == STRAY_END);
+  round_trip(&choices);
+}
+
+static void retained_format_ranks_repeat_after_an_unknown_suffix(void) {
+  unsigned b = formatting_id(TAG_b), i = formatting_id(TAG_i);
+  Scanner s = {
+    .change_key = CHANGE_CHOICES,
+    .change_contexts = (UINT64_C(1) << b) | (UINT64_C(1) << i),
+    .change_features = 1,
+    .change_left = 4,
+    .change_width = 1,
+    .change_period = 1,
+    .change_pattern = {0x5a, 1},
+    .change_cycle = 3,
+    .change_index = 1
+  };
+  // b and i select different columns. A name outside the forecast has no rank.
+  assert(!(b & 1) && (i & 1));
+  assert(
+    next_format_result(&s, NULL, TAG_em, STRAY_END) == STRAY_END &&
+    s.change_left == 4
+  );
+  assert(next_format_result(&s, NULL, TAG_b, STRAY_END) == RECONSTRUCTED_END);
+  round_trip(&s);
+  assert(
+    next_format_result(&s, NULL, TAG_i, NESTED_ELEMENT) == NESTED_ELEMENT &&
+    !s.change_index
+  );
+  assert(next_format_result(&s, NULL, TAG_b, STRAY_END) == STRAY_END);
+  assert(
+    next_format_result(&s, NULL, TAG_i, RECONSTRUCTED_END) == RECONSTRUCTED_END
+  );
+  round_trip(&s);
+}
+
 int main(void) {
+  missing_format_ranks_keep_only_unanimous_results();
+  retained_format_ranks_repeat_after_an_unknown_suffix();
+  round_trip(&(Scanner){
+    .change_left = UINT32_MAX,
+    .change_skip = UINT32_MAX,
+    .change_order = {.names = UINT64_C(0x123456789abcde12), .open = UINT32_MAX}
+  });
+  round_trip(&(
+    Scanner
+  ){.change_left = UINT32_MAX,
+    .change_skip = UINT32_MAX,
+    .change_key = CHANGE_NAME,
+    .change_index = 2,
+    .change_period = 3,
+    .change_pattern = {36, 62, 90, 5, 126, 14, 35, 13, 8, 4, 71, 88}});
+  Scanner choices = {
+    .change_left = 5,
+    .change_period = 8 * (TREE_SITTER_SERIALIZATION_BUFFER_SIZE - 2),
+    .change_index = 8 * (TREE_SITTER_SERIALIZATION_BUFFER_SIZE - 2) - 5,
+    .change_key = CHANGE_CHOICES,
+    .change_phase = 2,
+    .change_width = 3,
+    .change_pattern = {0x35, 7},
+    .change_contexts = UINT64_MAX
+  };
+  choices.change_pattern[sizeof(choices.change_pattern) - 1] = 0xb8;
+  fit_format_changes(&choices);
+  assert(choices.change_period == 5 && !choices.change_index);
+  assert(choices.change_pattern[2] == 0x17);
+  round_trip(&choices);
+
+  round_trip(&(Scanner){.body_ended = true});
+  round_trip(&(Scanner){.tail_closes_html = true});
+  round_trip(&(Scanner){.html_start = true});
+  round_trip(&(Scanner){.hint_skip = UINT32_MAX});
   serialized_state_fits_in_every_lexical_phase();
   assert(ancestor_closing_plan());
 #ifdef TREE_SITTER_REUSE_ALLOCATOR

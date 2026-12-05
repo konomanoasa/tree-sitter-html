@@ -92,11 +92,20 @@ const entityHeader = `/* Generated from entities.json by npm run generate. */
 #ifndef TREE_SITTER_HTML_ENTITIES_H
 #define TREE_SITTER_HTML_ENTITIES_H
 
+#include <stdint.h>
+
 /* Named character references from https://html.spec.whatwg.org/entities.json */
 static const char *const entities[] = {
-${entities
+${Object.keys(entities)
   .toSorted()
   .map((name) => `  ${JSON.stringify(name)},`)
+  .join("\n")}
+};
+
+static const uint32_t entity_values[][2] = {
+${Object.keys(entities)
+  .toSorted()
+  .map((name) => `  { ${entities[name].join(", ")} },`)
   .join("\n")}
 };
 

@@ -6,23 +6,6 @@ const optionalTags = tags
 const rawTags = tags.filter((tag) =>
   ["RCDATA", "RAWTEXT", "SCRIPT", "PLAIN"].includes(tag.kind),
 );
-const kinds = [
-  "normal",
-  "table",
-  "template",
-  "frameset",
-  "heading",
-  "table_form",
-  "void",
-  "svg",
-  "math",
-  "html_integration",
-  "math_text",
-  "annotation",
-  "head_noscript",
-  ...optionalTags,
-  ...rawTags.map((t) => t.name),
-];
 const foreignKinds = [
   "svg",
   "math",
@@ -30,8 +13,26 @@ const foreignKinds = [
   "math_text",
   "annotation",
 ];
+const kinds = [
+  "normal",
+  "table",
+  "template",
+  "frameset",
+  "heading",
+  "anchor",
+  "table_form",
+  "form",
+  "void",
+  ...foreignKinds,
+  "head_noscript",
+  ...optionalTags,
+  ...rawTags.map((t) => t.name),
+];
 const impliedKinds = ["html", "head", "body", "tbody", "colgroup", "tr"];
+const nestedKinds = kinds.filter((kind) => kind !== "html");
+const nestedImpliedKinds = impliedKinds.filter((kind) => kind !== "html");
 const digits = Array.from({ length: 4 }, (_, index) => index);
+const scopeDigits = [...digits, 4, 5, 6];
 const numericIssues = {
   ref_null: "null_character_reference",
   ref_surrogate: "surrogate_character_reference",
@@ -51,9 +52,38 @@ for (const [key, reason] of Object.entries(numericIssues)) {
 }
 
 const problems = {
+  resumed_start: ["invalid_syntax", "content_after_body", "tag_open"],
+  resumed_end: ["invalid_syntax", "content_after_body", "tag_open"],
+  resumed_start_eof: ["incomplete_syntax", "content_after_body", "tag_open"],
+  resumed_end_eof: ["incomplete_syntax", "content_after_body", "tag_open"],
+  select_name: [
+    "invalid_syntax",
+    "misplaced_select_start_tag",
+    "tag_name_text",
+  ],
+  select_name_eof: [
+    "incomplete_syntax",
+    "misplaced_select_start_tag",
+    "tag_name_text",
+  ],
+  ruby_name: ["invalid_syntax", "misplaced_ruby_start_tag", "tag_name_text"],
+  ruby_name_eof: [
+    "incomplete_syntax",
+    "misplaced_ruby_start_tag",
+    "tag_name_text",
+  ],
+  heading_name: ["invalid_syntax", "mismatched_end_tag_name", "tag_name_text"],
+  heading_name_eof: [
+    "incomplete_syntax",
+    "mismatched_end_tag_name",
+    "tag_name_text",
+  ],
   frameset_text: ["invalid_syntax", "misplaced_frameset_text", "text"],
-  pi_name_absent: ["invalid_syntax", "missing_processing_target"],
-  pi_target_eof: ["incomplete_syntax", "missing_processing_target"],
+  first_bad_pi: [
+    "invalid_syntax",
+    "invalid_first_character_of_processing_instruction_target",
+    "processing_target",
+  ],
   control_source: ["invalid_syntax", "control_character_in_input_stream"],
   noncharacter_source: ["invalid_syntax", "noncharacter_in_input_stream"],
   loose_solidus: ["invalid_syntax", "unexpected_solidus_in_tag", "solidus"],
@@ -101,6 +131,7 @@ const problems = {
   id_quote_absent: ["invalid_syntax", "missing_doctype_identifier_quote"],
   id_quote_eof: ["incomplete_syntax", "missing_doctype_identifier_quote"],
   missing_row: ["invalid_syntax", "missing_row_start_tag"],
+  missing_row_prefix: ["incomplete_syntax", "missing_row_start_tag"],
   table_text: ["invalid_syntax", "misplaced_table_text", "text"],
   null_source: ["invalid_syntax", "unexpected_null_character"],
   decode_error: ["invalid_syntax", "invalid_encoding"],
@@ -149,6 +180,7 @@ const problems = {
   doctype_absent: ["invalid_syntax", "missing_doctype"],
   doctype_eof: ["incomplete_syntax", "missing_doctype"],
   comment_eof: ["incomplete_syntax", "missing_comment_close"],
+  script_eof: ["incomplete_syntax", "eof_in_script_html_comment_like_text"],
   comment_abrupt: [
     "invalid_syntax",
     "abrupt_closing_of_empty_comment",
@@ -160,7 +192,7 @@ const problems = {
     "comment_end",
   ],
   comment_nested: ["invalid_syntax", "nested_comment", "comment_marker"],
-  pi_eof: ["incomplete_syntax", "missing_processing_instruction_close"],
+  pi_eof: ["incomplete_syntax", "eof_in_processing_instruction"],
   slash_invalid: [
     "invalid_syntax",
     "non_void_element_trailing_solidus",
@@ -182,33 +214,50 @@ const problems = {
   ...numericProblems,
 };
 
-function issue($, key) {
-  return field("issue", alias($[`_issue_${key}`], $.syntax_issue));
+// An issue nests syntax_issue, its outcome and its reason over one range.
+function issue($, name) {
+  return field("issue", alias($[`_${name}_issue`], $.syntax_issue));
+}
+function issueRules(name, outcome, reason) {
+  return {
+    [`_${name}_issue`]: ($) => alias($[`_${name}_outcome`], $[outcome]),
+    [`_${name}_outcome`]: reason,
+  };
+}
+function tagIssueRules(name, reason, prefixReason = reason) {
+  return {
+    [`_${name}_outcome`]: reason,
+    [`_${name}_issue`]: ($) =>
+      choice(
+        alias($[`_${name}_outcome`], $.invalid_syntax),
+        alias($[`_${name}_unfinished`], $.incomplete_syntax),
+      ),
+    [`_${name}_unfinished`]: ($) => seq($[`_${name}_prefix`], prefixReason($)),
+  };
 }
 const splitLexemes = {
   invalid_doctype: "doctype_name_text",
   doctype_junk: "doctype_text_part",
   doctype_trailing: "doctype_text_part",
   doctype_unquoted: "doctype_text_part",
+  first_bad_pi: "processing_target_text",
   bad_pi: "processing_target_text",
 };
 function problemRules(key, spec) {
   const [outcome, reason, leaf] = spec;
-  const result = {
-    [`_issue_${key}`]: ($) => alias($[`_outcome_${key}`], $[outcome]),
-    [`_outcome_${key}`]: ($) =>
-      alias($[leaf ? `_reason_${key}` : `_${key}`], $[reason]),
-  };
+  const result = issueRules(key, outcome, ($) =>
+    alias($[leaf ? `_${key}_reason` : `_${key}`], $[reason]),
+  );
   if (!leaf) return result;
   const part = splitLexemes[key];
   if (!part)
     return {
       ...result,
-      [`_reason_${key}`]: ($) => alias($[`_${key}`], $[leaf]),
+      [`_${key}_reason`]: ($) => alias($[`_${key}`], $[leaf]),
     };
   return {
     ...result,
-    [`_reason_${key}`]: ($) => alias($[`source_${key}`], $[leaf]),
+    [`_${key}_reason`]: ($) => alias($[`source_${key}`], $[leaf]),
     [`source_${key}`]: ($) =>
       seq(
         $[`_${key}`],
@@ -260,13 +309,23 @@ function reference($, begin) {
   );
 }
 
+function characterProblems($) {
+  return ["null_source", "control_source", "noncharacter_source"].map((key) =>
+    issue($, key),
+  );
+}
+
 function sourceProblems($) {
-  return [
-    "decode_error",
-    "null_source",
-    "control_source",
-    "noncharacter_source",
-  ].map((key) => issue($, key));
+  return [issue($, "decode_error"), ...characterProblems($)];
+}
+
+// Characters that the table and frameset rules ignore one at a time.
+function misplacedCharacters($, reference, amp) {
+  return choice(
+    alias(reference, $.character_reference),
+    seq(amp, alias("&", $.text)),
+    $._misplaced_input,
+  );
 }
 
 // A run without fields prevents inherited field lookups from entering its children.
@@ -275,19 +334,24 @@ function contentRun(...nodes) {
 }
 
 function sectionItems($, extra = [], extraIssues = []) {
+  return trailingItems($, extra, [issue($, "stray"), ...extraIssues]);
+}
+
+// Items that the after body and after frameset rules keep in their mode.
+function trailingItems($, extra = [], extraIssues = []) {
   return repeat(
     choice(
       contentRun($._misc, ...extra),
+      issue($, "decode_error"),
+      issue($, "doctype"),
       issue($, "empty_end_name"),
-      field("issue", alias($._doctype_issue, $.syntax_issue)),
-      field("issue", alias($._ignored_issue, $.syntax_issue)),
-      field("issue", alias($._stray_issue, $.syntax_issue)),
+      issue($, "ignored"),
       ...extraIssues,
     ),
   );
 }
 
-function bodyItems($, kind) {
+function bodyItems($, kind, planning = true) {
   const foreign = foreignKinds.includes(kind);
   const child =
     (foreign && kind !== "html_integration") || kind === "template"
@@ -304,32 +368,88 @@ function bodyItems($, kind) {
   const issues = [
     ...sourceProblems($),
     $._broken_tag,
-    field("issue", alias($._doctype_issue, $.syntax_issue)),
-    field("issue", alias($._stray_issue, $.syntax_issue)),
+    issue($, "doctype"),
+    issue($, "stray"),
   ];
+  if (kind !== "frameset") {
+    nodes.push(alias($.reconstructed_end_tag, $.end_tag));
+    issues.push($._nested_document_end, issue($, "nested_element"));
+  }
   if (foreign) nodes.push($.cdata_section);
   if (!foreign || kind === "html_integration" || kind === "math_text")
-    issues.push(field("issue", alias($._ignored_issue, $.syntax_issue)));
+    issues.push(issue($, "ignored"));
   if (kind === "frameset")
     issues.push(
       issue($, "frameset_text"),
-      field("issue", alias($._frameset_issue, $.syntax_issue)),
+      issue($, "frameset"),
+      issue($, "frameset_space_prefix"),
     );
-  if (["table", "tbody", "thead", "tfoot", "tr"].includes(kind)) {
-    issues.push(
-      issue($, "table_text"),
-      field("issue", alias($._misplaced_table_issue, $.syntax_issue)),
-    );
-    if (kind === "table") nodes.push($.implied_tbody, $.implied_colgroup);
+  if (["table", "tbody", "thead", "tfoot", "tr", "template"].includes(kind)) {
+    issues.push($._table_characters, issue($, "misplaced_table"));
+    if (kind === "template") {
+      issues.push(issue($, "table_text"), issue($, "table_space_prefix"));
+      nodes.push($.implied_tbody, $.implied_colgroup, $.implied_tr);
+    } else if (kind === "table")
+      nodes.push($.implied_tbody, $.implied_colgroup);
     else if (kind !== "tr") nodes.push($.implied_tr);
   }
-  if (kind === "template")
-    nodes.push($.implied_tbody, $.implied_colgroup, $.implied_tr);
+  if (
+    planning &&
+    !foreign &&
+    !["table", "tbody", "thead", "tfoot", "tr", "frameset"].includes(kind)
+  )
+    return repeat(
+      choice(
+        contentRun(...nodes),
+        ...issues,
+        $[
+          kind === "template"
+            ? "_planned_template_items"
+            : "_planned_normal_items"
+        ],
+      ),
+    );
   return repeat(choice(contentRun(...nodes), ...issues));
 }
+function formattingSequence(kind) {
+  const sequence = `_format_sequence_${kind}`;
+  return {
+    [`_planned_${kind}_items`]: ($) => seq($._format_plan, $[sequence]),
+    [sequence]: ($) =>
+      choice(
+        seq(
+          $._format_ready,
+          contentRun(
+            kind === "template"
+              ? alias($.template_element, $.element)
+              : $.element,
+          ),
+        ),
+        ...["accepted", "crossing", "stray", "reprocess"].map((result) =>
+          seq(
+            $[`_hint_${result}`],
+            $[sequence],
+            bodyItems($, kind, false),
+            $[`_use_${result}`],
+            ...(result === "reprocess"
+              ? []
+              : [
+                  result === "accepted"
+                    ? alias($.reconstructed_end_tag, $.end_tag)
+                    : issue(
+                        $,
+                        result === "crossing" ? "nested_element" : "stray",
+                      ),
+                ]),
+          ),
+        ),
+      ),
+  };
+}
+
 function attribute($, duplicate, gap) {
   const name = duplicate
-    ? field("issue", alias($._duplicate_issue, $.syntax_issue))
+    ? issue($, "duplicate")
     : field("name", $.attribute_name);
   return seq(
     ...(gap ? [issue($, "attr_gap")] : []),
@@ -347,9 +467,7 @@ const attributeForms = {
 function attributeListRules(endTag) {
   const prefix = endTag ? "_end_" : "_";
   const node = ($, form) =>
-    endTag
-      ? field("issue", alias($[`_end_${form}_issue`], $.syntax_issue))
-      : attributeForms[form]($);
+    endTag ? issue($, `end_${form}`) : attributeForms[form]($);
   const planned = `${prefix}planned_attributes`;
   function item($, plan, spaced, adjacent) {
     const head = seq(plan, optional($[planned]));
@@ -400,29 +518,16 @@ function startTag($, kind, close, completeOnly = false) {
     : start;
 }
 
-function trailing($) {
-  return seq(
-    repeat(
-      choice(
-        contentRun($._misc, alias($.late_noframes, $.element)),
-        field("issue", alias($._doctype_issue, $.syntax_issue)),
-      ),
-    ),
-    optional(
-      seq(
-        field("issue", alias($._trailing_issue, $.syntax_issue)),
-        bodyItems($, "body"),
-      ),
-    ),
-  );
-}
 function contents($, kind, open) {
-  if (kind === "html") return seq(open, $._document_sections, $._html_tail);
   if (kind === "void" || kind === "table_form")
     return seq(open, $._empty_boundary);
 
   let stop = $._boundary;
   if (optionalTags.includes(kind)) stop = $[`_boundary_${kind}`];
+  else if (kind === "script")
+    stop = seq(optional(issue($, "script_eof")), stop);
+  else if (kind === "form") stop = $._form_boundary;
+  else if (kind === "anchor") stop = $._anchor_boundary;
   else if (kind === "heading") stop = $._heading_boundary;
   else if (kind === "head_noscript") stop = $._head_noscript_boundary;
   else if (["svg", "math", "annotation"].includes(kind))
@@ -473,6 +578,8 @@ function element($, begin) {
 export default grammar({
   name: "html",
   extras: () => [],
+  // A later replacement frameset determines whether html extends past its end tag.
+  conflicts: ($) => [[$._element_end, $._body_section]],
   externals: ($) => [
     $._error_sentinel,
     $._attributes_begin,
@@ -496,9 +603,37 @@ export default grammar({
     $._empty_boundary,
     $._finished,
     $._matched_end,
+    $._mismatched_heading_end,
     $._foreign_boundary,
     $._stray_end,
+    $._form_boundary,
+    $._push_form_scope,
+    $._pop_form_scope,
+    $._nested_element,
+    $._reconstructed_end,
+    $._format_plan,
+    $._format_ready,
+    $._hint_accepted,
+    $._hint_crossing,
+    $._hint_stray,
+    $._hint_reprocess,
+    $._use_accepted,
+    $._use_crossing,
+    $._use_stray,
+    $._use_reprocess,
+    $._nested_element_prefix,
+    $._nested_section_prefix,
+    $._nested_section,
+    $._misnested_section,
+    $._tail_end,
+    $._resume_at_tag,
+    $._tail_html,
     $._ignored_start,
+    $._ignored_prefix,
+    $._stray_prefix,
+    $._misplaced_table_prefix,
+    $._after_head_prefix,
+    $._trailing_prefix,
     ...["html", "head", "body"].map((kind) => $[`_explicit_begin_${kind}`]),
     ...impliedKinds.map((kind) => $[`_imply_${kind}`]),
     ...impliedKinds.map((kind) => $[`_implied_kind_${kind}`]),
@@ -512,14 +647,13 @@ export default grammar({
     $._pi_long_end,
     $._bogus_eof,
     $._bare_begin,
+    $._initial_doctype_open,
     $._doctype_name,
     $._doctype_extension,
     $._second_id,
     $._id_no_gap,
-    $._public_value,
     $._system_value,
-    $._bad_public_value,
-    $._bad_system_value,
+    $._bad_system_prefix,
     $._system_keyword,
     $._public_keyword,
     $._id_double_text,
@@ -527,6 +661,10 @@ export default grammar({
     $._bogus_text,
     $._pi_resume,
     $._doctype_no_gap,
+    $._after_body,
+    $._possible_late_frameset,
+    $._after_frameset,
+    $._trailing_start,
     $._after_text,
     $._data_text,
     $._double_text,
@@ -545,16 +683,25 @@ export default grammar({
     $._fragment_text,
     $._fragment_end,
     $._bogus_pi,
+    $._bogus_pi_target,
     $._cdata_open,
     $._cdata_begin,
     $._cdata_text,
     $._cdata_end,
     $._heading_boundary,
+    $._anchor_boundary,
     $._frameset_reference,
     $._frameset_amp,
     $._after_frameset_noframes,
+    $._table_blank_run,
+    $._table_mixed_run,
+    $._table_prefix_run,
+    $._table_run_end,
     $._table_reference,
+    $._space_prefix_reference,
+    $._space_prefix_text,
     $._table_amp,
+    $._misplaced_source,
     $._table_element,
     $._data_reference,
     $._literal_amp,
@@ -563,8 +710,8 @@ export default grammar({
     $._ref_name,
     $._ref_digits,
     ...Object.keys(problems).map((key) => $[`_${key}`]),
-    ...digits.map((digit) => $[`_save_${digit}`]),
-    ...digits.map((digit) => $[`_restore_${digit}`]),
+    ...scopeDigits.map((digit) => $[`_save_${digit}`]),
+    ...scopeDigits.map((digit) => $[`_restore_${digit}`]),
     ...digits.map((i) => $[`_push_${i}`]),
     ...digits.map((i) => $[`_pop_${i}`]),
     $._kind_image,
@@ -575,21 +722,31 @@ export default grammar({
   rules: {
     document: ($) =>
       seq(
-        repeat(choice(contentRun($._misc), issue($, "empty_end_name"))),
-        choice($.doctype, issue($, "doctype_absent"), issue($, "doctype_eof")),
+        repeat(
+          choice(
+            contentRun($._misc),
+            issue($, "decode_error"),
+            issue($, "empty_end_name"),
+          ),
+        ),
+        choice(
+          alias($.initial_doctype, $.doctype),
+          issue($, "doctype_absent"),
+          issue($, "doctype_eof"),
+        ),
         sectionItems($),
         field(
           "document_element",
           choice(alias($.explicit_html, $.element), $.implied_html),
         ),
-        trailing($),
+        choice($._trailing, $._late_frameset_tail),
       ),
     _element_end: ($) =>
       choice(
         field("end_tag", $.end_tag),
         $._finished,
-        field("issue", alias($._missing_end_issue, $.syntax_issue)),
-        field("issue", alias($._unfinished_element_issue, $.syntax_issue)),
+        issue($, "missing_end"),
+        issue($, "unfinished_element"),
       ),
     _document_sections: ($) => seq($._head_section, $._body_section),
     _head_section: ($) =>
@@ -600,26 +757,64 @@ export default grammar({
           choice(alias($.explicit_head, $.element), $.implied_head),
         ),
       ),
-    _body_section: ($) =>
-      seq(
-        sectionItems(
-          $,
-          [],
-          [field("issue", alias($._after_head_issue, $.syntax_issue))],
-        ),
+    _body_section: ($) => {
+      const body = field("body", alias($.explicit_body, $.element));
+      const end = seq($._boundary_html, $._element_end);
+      const tail = seq($._body_tail, optional($._resumed_body));
+      return seq(
+        sectionItems($, [], [issue($, "after_head")]),
         choice(
-          field("body", $.implied_body),
-          seq(
-            optional($.implied_body),
-            field("body", alias($.explicit_body, $.element)),
+          seq(field("body", $.implied_body), tail, end),
+          seq(body, $._trailing, end),
+          seq($.implied_body, optional(tail), body, $._frameset_tail, end),
+          prec.dynamic(
+            1,
+            seq(
+              $.implied_body,
+              tail,
+              $._boundary_html,
+              field("end_tag", $.end_tag),
+              $._late_frameset_tail,
+              body,
+            ),
           ),
         ),
-      ),
-    _after_head_issue: ($) => alias($._after_head_invalid, $.invalid_syntax),
-    _after_head_invalid: ($) => $.misplaced_head_content,
+      );
+    },
+    ...tagIssueRules("after_head", ($) => $.misplaced_head_content),
     misplaced_head_content: ($) => alias($.late_head_element, $.element),
     late_head_element: ($) => element($, $._after_head_element),
-    _html_tail: ($) => seq(trailing($), $._boundary_html),
+    _trailing: ($) =>
+      choice(seq($._body_tail, optional($._resumed_body)), $._frameset_tail),
+    // Resumed content follows the tail rather than ending it, so that after a
+    // reused tail the scanner still sees whether body content has resumed.
+    _body_tail: ($) => seq($._after_body, trailingItems($)),
+    _late_frameset_tail: ($) =>
+      seq(
+        $._possible_late_frameset,
+        trailingItems($),
+        optional($._resumed_body),
+      ),
+    _resumed_body: ($) =>
+      seq(
+        choice(
+          issue($, "trailing"),
+          seq(issue($, "trailing_section"), $._nested_document_tail),
+        ),
+        bodyItems($, "body"),
+      ),
+    _frameset_tail: ($) =>
+      seq(
+        $._after_frameset,
+        trailingItems(
+          $,
+          [
+            alias($.late_noframes, $.element),
+            alias($.tail_html_tag, $.end_tag),
+          ],
+          [issue($, "frameset_trailing")],
+        ),
+      ),
     _misc: ($) =>
       choice(
         alias($._space, $.text),
@@ -628,58 +823,131 @@ export default grammar({
         $.bogus_comment,
         $.processing_instruction,
       ),
+    explicit_html: ($) =>
+      seq(
+        $._explicit_begin_html,
+        field("start_tag", alias($.start_html, $.start_tag)),
+        $._document_sections,
+      ),
+    implied_html: ($) =>
+      seq($._imply_html, $._implied_kind_html, $._document_sections),
     ...Object.fromEntries(
-      ["html", "head", "body"].map((kind) => [
+      ["head", "body"].map((kind) => [
         `explicit_${kind}`,
         ($) => element($, $[`_explicit_begin_${kind}`]),
       ]),
     ),
     ...Object.fromEntries(
-      impliedKinds.map((kind) => [
+      nestedImpliedKinds.map((kind) => [
         `implied_${kind}`,
         ($) => element($, $[`_imply_${kind}`]),
       ]),
     ),
 
-    _doctype_issue: ($) => alias($._doctype_invalid, $.invalid_syntax),
-    _doctype_invalid: ($) => $.misplaced_doctype,
+    ...issueRules("doctype", "invalid_syntax", ($) => $.misplaced_doctype),
     misplaced_doctype: ($) => $.doctype,
-    _trailing_issue: ($) => alias($._trailing_invalid, $.invalid_syntax),
-    _trailing_invalid: ($) => $.content_after_body,
+    ...tagIssueRules("trailing", ($) => $.content_after_body),
+    ...issueRules("trailing_section", "invalid_syntax", ($) =>
+      alias($.trailing_section, $.content_after_body),
+    ),
+    trailing_section: ($) => alias($.nested_section_tag, $.end_tag),
     content_after_body: ($) =>
       choice(
-        field("issue", alias($._ignored_issue, $.syntax_issue)),
-        alias($._after_text, $.text),
-        alias("&", $.text),
-        $._broken_tag,
-        $.character_reference,
+        $._trailing_data,
+        seq($._trailing_start, issue($, "ignored")),
         $.element,
+        issue($, "stray"),
+      ),
+    ...tagIssueRules("frameset_trailing", ($) =>
+      alias($._ignored_after_frameset, $.content_after_body),
+    ),
+    _frameset_trailing_prefix: ($) => $._trailing_prefix,
+    _ignored_after_frameset: ($) =>
+      choice(
+        $._trailing_data,
+        seq($._trailing_start, $._ignored_start_tag),
         alias($.unmatched_tag, $.end_tag),
-        ...sourceProblems($),
+      ),
+    _trailing_data: ($) =>
+      choice(
+        alias($._after_text, $.text),
+        seq($._literal_amp, alias("&", $.text)),
+        issue($, "unfinished_open"),
+        issue($, "invalid_open"),
+        $.character_reference,
+        ...characterProblems($),
       ),
     late_noframes: ($) => element($, $._after_frameset_noframes),
-    _frameset_issue: ($) => alias($._frameset_invalid, $.invalid_syntax),
-    _frameset_invalid: ($) =>
+    ...issueRules("frameset", "invalid_syntax", ($) =>
       alias($._frameset_characters, $.misplaced_frameset_text),
+    ),
     _frameset_characters: ($) =>
-      choice(
-        alias($.frameset_char_ref, $.character_reference),
-        seq($._frameset_amp, alias("&", $.text)),
-      ),
+      misplacedCharacters($, $.frameset_char_ref, $._frameset_amp),
     frameset_char_ref: ($) => reference($, $._frameset_reference),
-    _misplaced_table_issue: ($) =>
-      alias($._misplaced_table_invalid, $.invalid_syntax),
-    _misplaced_table_invalid: ($) =>
-      choice(
-        alias($._misplaced_table_text, $.misplaced_table_text),
-        $.misplaced_table_element,
-      ),
+    ...tagIssueRules(
+      "misplaced_table",
+      ($) =>
+        choice(
+          alias($._misplaced_table_text, $.misplaced_table_text),
+          $.misplaced_table_element,
+        ),
+      ($) => $.misplaced_table_element,
+    ),
+    _table_characters: ($) => {
+      const run = (start, ...items) =>
+        seq(
+          start,
+          repeat(
+            choice(
+              issue($, "decode_error"),
+              issue($, "null_source"),
+              issue($, "empty_end_name"),
+              ...items,
+            ),
+          ),
+          $._table_run_end,
+        );
+      return choice(
+        run($._table_blank_run, contentRun($.text, $.character_reference)),
+        run(
+          $._table_mixed_run,
+          issue($, "table_text"),
+          issue($, "buffered_table"),
+          issue($, "table_open_prefix"),
+        ),
+        run(
+          $._table_prefix_run,
+          issue($, "table_space_prefix"),
+          issue($, "table_open_prefix"),
+        ),
+      );
+    },
+    ...issueRules("table_open_prefix", "incomplete_syntax", ($) =>
+      alias($._buffered_open_prefix, $.misplaced_table_text),
+    ),
+    _buffered_open_prefix: ($) => issue($, "unfinished_open"),
+    ...issueRules("buffered_table", "invalid_syntax", ($) =>
+      alias($._buffered_table_item, $.misplaced_table_text),
+    ),
+    _buffered_table_item: ($) =>
+      choice($._misplaced_table_text, issue($, "invalid_open")),
     _misplaced_table_text: ($) =>
-      choice(
-        alias($.table_char_ref, $.character_reference),
-        seq($._table_amp, alias("&", $.text)),
-      ),
+      misplacedCharacters($, $.table_char_ref, $._table_amp),
     table_char_ref: ($) => reference($, $._table_reference),
+    _misplaced_input: ($) =>
+      seq($._misplaced_source, choice(...characterProblems($))),
+    ...issueRules("table_space_prefix", "incomplete_syntax", ($) =>
+      alias($._space_prefix, $.misplaced_table_text),
+    ),
+    ...issueRules("frameset_space_prefix", "incomplete_syntax", ($) =>
+      alias($._space_prefix, $.misplaced_frameset_text),
+    ),
+    _space_prefix: ($) =>
+      choice(
+        alias($._space_prefix_text, $.text),
+        alias($.space_prefix_ref, $.character_reference),
+      ),
+    space_prefix_ref: ($) => reference($, $._space_prefix_reference),
     misplaced_table_element: ($) => alias($.table_child, $.element),
     table_child: ($) => element($, $._table_element),
     head_element: ($) => element($, $._begin_head),
@@ -693,32 +961,42 @@ export default grammar({
     _scoped: ($) =>
       choice(
         $._matched,
-        ...digits.map((digit) =>
+        ...scopeDigits.map((digit) =>
           seq($[`_save_${digit}`], $._scoped, $[`_restore_${digit}`]),
         ),
       ),
     _matched: ($) =>
       choice(
         $._contents,
+        seq($._push_form_scope, $._matched, $._pop_form_scope),
         ...digits.map((i) => seq($[`_push_${i}`], $._matched, $[`_pop_${i}`])),
       ),
     _contents: ($) =>
       choice(
-        ...kinds.map((kind) => $[`_content_${kind}`]),
-        ...impliedKinds.map((kind) => $[`_content_implied_${kind}`]),
+        ...nestedKinds.map((kind) => $[`_content_${kind}`]),
+        ...nestedImpliedKinds.map((kind) => $[`_content_implied_${kind}`]),
       ),
     ...Object.fromEntries(
-      kinds.map((kind) => [`_content_${kind}`, ($) => elementBody($, kind)]),
+      nestedKinds.map((kind) => [
+        `_content_${kind}`,
+        ($) => elementBody($, kind),
+      ]),
     ),
     ...Object.fromEntries(
-      impliedKinds.map((kind) => [
+      nestedImpliedKinds.map((kind) => [
         `_content_implied_${kind}`,
         ($) =>
           contents(
             $,
             kind,
             kind === "tr"
-              ? seq($._implied_kind_tr, issue($, "missing_row"))
+              ? seq(
+                  $._implied_kind_tr,
+                  choice(
+                    issue($, "missing_row"),
+                    issue($, "missing_row_prefix"),
+                  ),
+                )
               : $[`_implied_kind_${kind}`],
           ),
       ]),
@@ -744,22 +1022,18 @@ export default grammar({
         ($) => startTag($, kind, alias($._slash_gt, "/>"), true),
       ]),
     ),
-    ...Object.fromEntries(
-      Object.entries(attributeForms).flatMap(([form, node]) => [
-        [
-          `_end_${form}_issue`,
-          ($) => alias($[`_end_${form}_invalid`], $.invalid_syntax),
-        ],
-        [
-          `_end_${form}_invalid`,
-          ($) => alias($[`_end_${form}_attribute`], $.end_tag_with_attributes),
-        ],
-        [`_end_${form}_attribute`, node],
-      ]),
+    ...Object.assign(
+      {},
+      ...Object.entries(attributeForms).map(([form, node]) => ({
+        ...issueRules(`end_${form}`, "invalid_syntax", ($) =>
+          alias($[`_end_${form}_attribute`], $.end_tag_with_attributes),
+        ),
+        [`_end_${form}_attribute`]: node,
+      })),
     ),
-    _ignored_issue: ($) => alias($._ignored_invalid, $.invalid_syntax),
-    _ignored_invalid: ($) => $.unexpected_start_tag,
-    unexpected_start_tag: ($) =>
+    ...tagIssueRules("ignored", ($) => $.unexpected_start_tag),
+    unexpected_start_tag: ($) => $._ignored_start_tag,
+    _ignored_start_tag: ($) =>
       choice(
         alias($.ignored_markup, $.start_tag),
         alias($.start_void, $.start_tag),
@@ -770,14 +1044,18 @@ export default grammar({
         $._start_markup,
         choice(">", seq(issue($, "slash_invalid"), ">"), issue($, "tag_eof")),
       ),
-    _stray_issue: ($) => alias($._stray_invalid, $.invalid_syntax),
-    _stray_invalid: ($) => $.unexpected_end_tag,
+    ...tagIssueRules("stray", ($) => $.unexpected_end_tag),
     unexpected_end_tag: ($) => alias($.unmatched_tag, $.end_tag),
-    _start_markup: ($) => seq("<", field("name", $.tag_name), $._attributes),
+    _start_open: ($) =>
+      choice("<", issue($, "resumed_start"), issue($, "resumed_start_eof")),
+    _end_open: ($) =>
+      choice("</", issue($, "resumed_end"), issue($, "resumed_end_eof")),
+    _start_markup: ($) =>
+      seq($._start_open, field("name", $.tag_name), $._attributes),
     _image_start_markup: ($) =>
       seq(
         $._kind_image,
-        "<",
+        $._start_open,
         field("name", alias($.image_name, $.tag_name)),
         $._attributes,
       ),
@@ -789,11 +1067,57 @@ export default grammar({
     ]),
     _image_name: ($) => $._tag_full_name,
     _end_markup: ($) =>
-      seq("</", field("name", $.tag_name), $._end_attributes, $._end_delimiter),
-    _end_delimiter: ($) =>
-      choice(">", seq(issue($, "end_solidus"), ">"), issue($, "tag_eof")),
+      seq($._end_open, field("name", $.tag_name), $._end_tail),
+    _end_tail: ($) =>
+      seq(
+        $._end_attributes,
+        choice(">", seq(issue($, "end_solidus"), ">"), issue($, "tag_eof")),
+      ),
+    ...tagIssueRules("nested_element", ($) =>
+      alias($.misnested_element_tag, $.misnested_end_tag),
+    ),
+    misnested_element_tag: ($) => alias($.nested_element_tag, $.end_tag),
+    ...formattingSequence("normal"),
+    ...formattingSequence("template"),
+    reconstructed_end_tag: ($) => seq($._reconstructed_end, $._end_markup),
+    nested_element_tag: ($) => seq($._nested_element, $._end_markup),
+    ...tagIssueRules("nested_section", ($) =>
+      alias($.misnested_section_tag, $.misnested_end_tag),
+    ),
+    misnested_section_tag: ($) => alias($.invalid_section_tag, $.end_tag),
+    invalid_section_tag: ($) => seq($._misnested_section, $._end_markup),
+    nested_section_tag: ($) => seq($._nested_section, $._end_markup),
+    tail_html_tag: ($) => seq($._tail_html, $._end_markup),
+    _nested_document_end: ($) =>
+      seq(
+        choice(
+          alias($.nested_section_tag, $.end_tag),
+          issue($, "nested_section"),
+        ),
+        $._nested_document_tail,
+      ),
+    _nested_document_tail: ($) =>
+      seq(
+        trailingItems($, [alias($.tail_html_tag, $.end_tag)]),
+        choice($._tail_end, $._resume_at_tag, issue($, "nested_trailing")),
+      ),
+    _nested_trailing_prefix: ($) => $._trailing_prefix,
+    ...tagIssueRules("nested_trailing", ($) =>
+      alias($._trailing_data, $.content_after_body),
+    ),
     unmatched_tag: ($) => seq($._stray_end, $._end_markup),
-    end_tag: ($) => seq($._matched_end, $._end_markup),
+    end_tag: ($) =>
+      choice(
+        seq($._matched_end, $._end_markup),
+        seq(
+          $._mismatched_heading_end,
+          $._end_open,
+          field("name", alias($.mismatched_heading_name, $.tag_name)),
+          $._end_tail,
+        ),
+      ),
+    mismatched_heading_name: ($) =>
+      choice(issue($, "heading_name"), issue($, "heading_name_eof")),
     cdata_section: ($) =>
       seq(
         alias($._cdata_open, "<![CDATA["),
@@ -809,29 +1133,50 @@ export default grammar({
         choice(alias($._cdata_end, "]]>"), issue($, "cdata_eof")),
       ),
     bogus_comment: ($) =>
-      seq(
-        choice(
-          issue($, "bogus_declaration"),
-          issue($, "declaration_prefix"),
-          issue($, "bad_end_open"),
-          issue($, "bogus_cdata"),
-          seq(
-            alias($._bogus_pi, "<?"),
-            choice(
-              issue($, "bad_pi"),
-              issue($, "reserved_pi"),
-              issue($, "pi_name_absent"),
+      choice(
+        seq(alias($._bogus_pi, "<?"), issue($, "pi_first_close")),
+        seq(
+          choice(
+            issue($, "bogus_declaration"),
+            issue($, "declaration_prefix"),
+            issue($, "bad_end_open"),
+            issue($, "bogus_cdata"),
+            seq(
+              alias($._bogus_pi, "<?"),
+              choice(
+                issue($, "first_bad_pi"),
+                issue($, "reserved_pi"),
+                issue($, "decode_error"),
+                seq(
+                  field(
+                    "target",
+                    alias($._bogus_pi_target, $.processing_target),
+                  ),
+                  choice(issue($, "bad_pi"), issue($, "decode_error")),
+                ),
+              ),
             ),
           ),
+          repeat(
+            choice(alias($._bogus_text, $.comment_text), ...sourceProblems($)),
+          ),
+          choice(">", $._bogus_eof),
         ),
-        repeat(
-          choice(alias($._bogus_text, $.comment_text), ...sourceProblems($)),
-        ),
-        choice(">", $._bogus_eof),
       ),
+    ...issueRules("pi_first_close", "invalid_syntax", ($) =>
+      alias(
+        $._pi_close_delimiter,
+        $.invalid_first_character_of_processing_instruction_target,
+      ),
+    ),
+    _pi_close_delimiter: ($) => alias(">", $.comment_end),
     tag_name: ($) =>
       choice(
         $._tag_full_name,
+        issue($, "select_name"),
+        issue($, "select_name_eof"),
+        issue($, "ruby_name"),
+        issue($, "ruby_name_eof"),
         seq(
           $._tag_parts,
           repeat1(
@@ -867,11 +1212,12 @@ export default grammar({
     _duplicate_incomplete: ($) =>
       seq($._duplicate_name_eof, $.duplicate_attribute),
     duplicate_attribute: ($) => $.attribute_name,
-    _missing_end_issue: ($) => alias($._missing_invalid, $.invalid_syntax),
-    _missing_invalid: ($) => alias($._missing_end, $.missing_end_tag),
-    _unfinished_element_issue: ($) =>
-      alias($._missing_incomplete, $.incomplete_syntax),
-    _missing_incomplete: ($) => alias($._unfinished_element, $.missing_end_tag),
+    ...issueRules("missing_end", "invalid_syntax", ($) =>
+      alias($._missing_end, $.missing_end_tag),
+    ),
+    ...issueRules("unfinished_element", "incomplete_syntax", ($) =>
+      alias($._unfinished_element, $.missing_end_tag),
+    ),
     attribute_name: ($) =>
       choice(
         $._attr_full_name,
@@ -933,17 +1279,13 @@ export default grammar({
         issue($, "invalid_open"),
         issue($, "empty_end_name"),
       ),
-    doctype: ($) =>
+    initial_doctype: ($) =>
+      seq(alias($._initial_doctype_open, "<!DOCTYPE"), $._doctype_contents),
+    doctype: ($) => seq(alias(/<!doctype/i, "<!DOCTYPE"), $._doctype_contents),
+    _doctype_contents: ($) =>
       seq($._doctype_head, optional($._external_declaration), $._doctype_final),
-    _doctype_final: ($) =>
-      seq(
-        optional($._space),
-        optional(issue($, "doctype_trailing")),
-        choice(">", issue($, "tag_eof")),
-      ),
     _doctype_head: ($) =>
       seq(
-        alias(/<!doctype/i, "<!DOCTYPE"),
         choice($._space, issue($, "doctype_gap"), $._doctype_no_gap),
         choice(
           field("name", alias($._doctype_name, $.doctype_name)),
@@ -952,6 +1294,12 @@ export default grammar({
           issue($, "doctype_name_eof"),
           issue($, "doctype_name_absent"),
         ),
+      ),
+    _doctype_final: ($) =>
+      seq(
+        optional($._space),
+        optional(issue($, "doctype_trailing")),
+        choice(">", issue($, "tag_eof")),
       ),
     _external_declaration: ($) =>
       seq(
@@ -974,40 +1322,32 @@ export default grammar({
         ),
       ),
     _id_space: ($) => choice($._space, issue($, "id_gap"), $._id_no_gap),
-    ...Object.fromEntries(
-      ["public", "system"].flatMap((kind) => [
-        [
-          `_${kind}_operand`,
-          ($) =>
-            choice(
-              seq(
-                $[`_${kind}_value`],
-                field(`${kind}_identifier`, $.doctype_identifier),
-              ),
-              field("issue", alias($[`_bad_${kind}_issue`], $.syntax_issue)),
-              issue($, "id_missing"),
-              issue($, "id_eof"),
-              issue($, "doctype_unquoted"),
-            ),
-        ],
-        [
-          `_bad_${kind}_issue`,
-          ($) => alias($[`_bad_${kind}_outcome`], $.invalid_syntax),
-        ],
-        [
-          `_bad_${kind}_outcome`,
-          ($) => $[`nonconforming_doctype_${kind}_identifier`],
-        ],
-        [
-          `nonconforming_doctype_${kind}_identifier`,
-          ($) =>
-            seq(
-              $[`_bad_${kind}_value`],
-              field(`${kind}_identifier`, $.doctype_identifier),
-            ),
-        ],
-      ]),
+    _public_operand: ($) => choice(issue($, "bad_public"), $._id_problem),
+    _system_operand: ($) =>
+      choice(
+        seq($._system_value, field("system_identifier", $.doctype_identifier)),
+        issue($, "bad_system"),
+        $._id_problem,
+      ),
+    _id_problem: ($) =>
+      choice(
+        issue($, "id_missing"),
+        issue($, "id_eof"),
+        issue($, "doctype_unquoted"),
+      ),
+    ...issueRules(
+      "bad_public",
+      "invalid_syntax",
+      ($) => $.nonconforming_doctype_public_identifier,
     ),
+    nonconforming_doctype_public_identifier: ($) =>
+      field("public_identifier", $.doctype_identifier),
+    ...tagIssueRules(
+      "bad_system",
+      ($) => $.nonconforming_doctype_system_identifier,
+    ),
+    nonconforming_doctype_system_identifier: ($) =>
+      field("system_identifier", $.doctype_identifier),
     doctype_identifier: ($) =>
       choice(
         ...[
@@ -1052,10 +1392,7 @@ export default grammar({
         issue($, "comment_eof"),
       ),
     processing_instruction: ($) =>
-      choice(
-        seq($._pi_head, $._pi_segments),
-        seq("<?", issue($, "pi_target_eof"), issue($, "pi_eof")),
-      ),
+      choice(seq($._pi_head, $._pi_segments), seq("<?", issue($, "pi_eof"))),
     _pi_head: ($) =>
       seq(
         "<?",

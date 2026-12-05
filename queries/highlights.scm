@@ -19,13 +19,13 @@
   [
     "\""
     "'"
-  ] @string)
+  ] @punctuation.delimiter)
 
 (doctype_identifier
   [
     "\""
     "'"
-  ] @string)
+  ] @punctuation.delimiter)
 
 (attribute
   "=" @operator)

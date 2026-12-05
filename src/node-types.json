@@ -119,6 +119,16 @@
             "named": true
           }
         ]
+      },
+      "target": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "processing_target",
+            "named": true
+          }
+        ]
       }
     },
     "children": {
@@ -282,6 +292,14 @@
           "named": true
         },
         {
+          "type": "start_tag",
+          "named": true
+        },
+        {
+          "type": "tag_open",
+          "named": true
+        },
+        {
           "type": "text",
           "named": true
         }
@@ -338,16 +356,6 @@
         "types": [
           {
             "type": "doctype_name",
-            "named": true
-          }
-        ]
-      },
-      "public_identifier": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "doctype_identifier",
             "named": true
           }
         ]
@@ -507,6 +515,10 @@
           "named": true
         },
         {
+          "type": "end_tag",
+          "named": true
+        },
+        {
           "type": "processing_instruction",
           "named": true
         },
@@ -617,6 +629,10 @@
         },
         {
           "type": "element",
+          "named": true
+        },
+        {
+          "type": "end_tag",
           "named": true
         },
         {
@@ -731,40 +747,12 @@
     "type": "implied_body",
     "named": true,
     "fields": {
-      "body": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "element",
-            "named": true
-          },
-          {
-            "type": "implied_body",
-            "named": true
-          }
-        ]
-      },
       "end_tag": {
         "multiple": false,
         "required": false,
         "types": [
           {
             "type": "end_tag",
-            "named": true
-          }
-        ]
-      },
-      "head": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "element",
-            "named": true
-          },
-          {
-            "type": "implied_head",
             "named": true
           }
         ]
@@ -815,7 +803,7 @@
           "named": true
         },
         {
-          "type": "implied_body",
+          "type": "end_tag",
           "named": true
         },
         {
@@ -845,40 +833,12 @@
     "type": "implied_colgroup",
     "named": true,
     "fields": {
-      "body": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "element",
-            "named": true
-          },
-          {
-            "type": "implied_body",
-            "named": true
-          }
-        ]
-      },
       "end_tag": {
         "multiple": false,
         "required": false,
         "types": [
           {
             "type": "end_tag",
-            "named": true
-          }
-        ]
-      },
-      "head": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "element",
-            "named": true
-          },
-          {
-            "type": "implied_head",
             "named": true
           }
         ]
@@ -929,7 +889,7 @@
           "named": true
         },
         {
-          "type": "implied_body",
+          "type": "end_tag",
           "named": true
         },
         {
@@ -959,40 +919,12 @@
     "type": "implied_head",
     "named": true,
     "fields": {
-      "body": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "element",
-            "named": true
-          },
-          {
-            "type": "implied_body",
-            "named": true
-          }
-        ]
-      },
       "end_tag": {
         "multiple": false,
         "required": false,
         "types": [
           {
             "type": "end_tag",
-            "named": true
-          }
-        ]
-      },
-      "head": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "element",
-            "named": true
-          },
-          {
-            "type": "implied_head",
             "named": true
           }
         ]
@@ -1043,7 +975,7 @@
           "named": true
         },
         {
-          "type": "implied_body",
+          "type": "end_tag",
           "named": true
         },
         {
@@ -1075,7 +1007,7 @@
     "fields": {
       "body": {
         "multiple": false,
-        "required": false,
+        "required": true,
         "types": [
           {
             "type": "element",
@@ -1099,7 +1031,7 @@
       },
       "head": {
         "multiple": false,
-        "required": false,
+        "required": true,
         "types": [
           {
             "type": "element",
@@ -1120,16 +1052,6 @@
             "named": true
           }
         ]
-      },
-      "start_tag": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "start_tag",
-            "named": true
-          }
-        ]
       }
     },
     "children": {
@@ -1138,10 +1060,6 @@
       "types": [
         {
           "type": "bogus_comment",
-          "named": true
-        },
-        {
-          "type": "cdata_section",
           "named": true
         },
         {
@@ -1157,19 +1075,11 @@
           "named": true
         },
         {
+          "type": "end_tag",
+          "named": true
+        },
+        {
           "type": "implied_body",
-          "named": true
-        },
-        {
-          "type": "implied_colgroup",
-          "named": true
-        },
-        {
-          "type": "implied_tbody",
-          "named": true
-        },
-        {
-          "type": "implied_tr",
           "named": true
         },
         {
@@ -1187,40 +1097,12 @@
     "type": "implied_tbody",
     "named": true,
     "fields": {
-      "body": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "element",
-            "named": true
-          },
-          {
-            "type": "implied_body",
-            "named": true
-          }
-        ]
-      },
       "end_tag": {
         "multiple": false,
         "required": false,
         "types": [
           {
             "type": "end_tag",
-            "named": true
-          }
-        ]
-      },
-      "head": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "element",
-            "named": true
-          },
-          {
-            "type": "implied_head",
             "named": true
           }
         ]
@@ -1271,7 +1153,7 @@
           "named": true
         },
         {
-          "type": "implied_body",
+          "type": "end_tag",
           "named": true
         },
         {
@@ -1301,40 +1183,12 @@
     "type": "implied_tr",
     "named": true,
     "fields": {
-      "body": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "element",
-            "named": true
-          },
-          {
-            "type": "implied_body",
-            "named": true
-          }
-        ]
-      },
       "end_tag": {
         "multiple": false,
         "required": false,
         "types": [
           {
             "type": "end_tag",
-            "named": true
-          }
-        ]
-      },
-      "head": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "element",
-            "named": true
-          },
-          {
-            "type": "implied_head",
             "named": true
           }
         ]
@@ -1385,7 +1239,7 @@
           "named": true
         },
         {
-          "type": "implied_body",
+          "type": "end_tag",
           "named": true
         },
         {
@@ -1420,6 +1274,10 @@
       "required": true,
       "types": [
         {
+          "type": "content_after_body",
+          "named": true
+        },
+        {
           "type": "control_character_reference",
           "named": true
         },
@@ -1432,6 +1290,14 @@
           "named": true
         },
         {
+          "type": "eof_in_processing_instruction",
+          "named": true
+        },
+        {
+          "type": "eof_in_script_html_comment_like_text",
+          "named": true
+        },
+        {
           "type": "incorrectly_opened_comment",
           "named": true
         },
@@ -1441,6 +1307,38 @@
         },
         {
           "type": "invalid_sequence_after_doctype_name",
+          "named": true
+        },
+        {
+          "type": "mismatched_end_tag_name",
+          "named": true
+        },
+        {
+          "type": "misnested_end_tag",
+          "named": true
+        },
+        {
+          "type": "misplaced_frameset_text",
+          "named": true
+        },
+        {
+          "type": "misplaced_head_content",
+          "named": true
+        },
+        {
+          "type": "misplaced_ruby_start_tag",
+          "named": true
+        },
+        {
+          "type": "misplaced_select_start_tag",
+          "named": true
+        },
+        {
+          "type": "misplaced_table_element",
+          "named": true
+        },
+        {
+          "type": "misplaced_table_text",
           "named": true
         },
         {
@@ -1480,19 +1378,15 @@
           "named": true
         },
         {
-          "type": "missing_processing_instruction_close",
-          "named": true
-        },
-        {
-          "type": "missing_processing_target",
-          "named": true
-        },
-        {
           "type": "missing_reference_digits",
           "named": true
         },
         {
           "type": "missing_reference_semicolon",
+          "named": true
+        },
+        {
+          "type": "missing_row_start_tag",
           "named": true
         },
         {
@@ -1504,11 +1398,23 @@
           "named": true
         },
         {
+          "type": "nonconforming_doctype_system_identifier",
+          "named": true
+        },
+        {
           "type": "null_character_reference",
           "named": true
         },
         {
           "type": "surrogate_character_reference",
+          "named": true
+        },
+        {
+          "type": "unexpected_end_tag",
+          "named": true
+        },
+        {
+          "type": "unexpected_start_tag",
           "named": true
         }
       ]
@@ -1554,6 +1460,25 @@
       "types": [
         {
           "type": "doctype_name",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "invalid_first_character_of_processing_instruction_target",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "comment_end",
+          "named": true
+        },
+        {
+          "type": "processing_target",
           "named": true
         }
       ]
@@ -1669,6 +1594,10 @@
           "named": true
         },
         {
+          "type": "invalid_first_character_of_processing_instruction_target",
+          "named": true
+        },
+        {
           "type": "invalid_first_character_of_tag_name",
           "named": true
         },
@@ -1681,6 +1610,14 @@
           "named": true
         },
         {
+          "type": "mismatched_end_tag_name",
+          "named": true
+        },
+        {
+          "type": "misnested_end_tag",
+          "named": true
+        },
+        {
           "type": "misplaced_doctype",
           "named": true
         },
@@ -1690,6 +1627,14 @@
         },
         {
           "type": "misplaced_head_content",
+          "named": true
+        },
+        {
+          "type": "misplaced_ruby_start_tag",
+          "named": true
+        },
+        {
+          "type": "misplaced_select_start_tag",
           "named": true
         },
         {
@@ -1726,10 +1671,6 @@
         },
         {
           "type": "missing_end_tag_name",
-          "named": true
-        },
-        {
-          "type": "missing_processing_target",
           "named": true
         },
         {
@@ -1836,6 +1777,36 @@
     }
   },
   {
+    "type": "mismatched_end_tag_name",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "tag_name_text",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "misnested_end_tag",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "end_tag",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "misplaced_doctype",
     "named": true,
     "fields": {},
@@ -1853,10 +1824,21 @@
   {
     "type": "misplaced_frameset_text",
     "named": true,
-    "fields": {},
+    "fields": {
+      "issue": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "syntax_issue",
+            "named": true
+          }
+        ]
+      }
+    },
     "children": {
       "multiple": false,
-      "required": true,
+      "required": false,
       "types": [
         {
           "type": "character_reference",
@@ -1885,6 +1867,36 @@
     }
   },
   {
+    "type": "misplaced_ruby_start_tag",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "tag_name_text",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "misplaced_select_start_tag",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "tag_name_text",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "misplaced_table_element",
     "named": true,
     "fields": {},
@@ -1902,10 +1914,21 @@
   {
     "type": "misplaced_table_text",
     "named": true,
-    "fields": {},
+    "fields": {
+      "issue": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "syntax_issue",
+            "named": true
+          }
+        ]
+      }
+    },
     "children": {
       "multiple": false,
-      "required": true,
+      "required": false,
       "types": [
         {
           "type": "character_reference",
@@ -2476,6 +2499,14 @@
     "named": true
   },
   {
+    "type": "eof_in_processing_instruction",
+    "named": true
+  },
+  {
+    "type": "eof_in_script_html_comment_like_text",
+    "named": true
+  },
+  {
     "type": "invalid_encoding",
     "named": true
   },
@@ -2513,14 +2544,6 @@
   },
   {
     "type": "missing_end_tag",
-    "named": true
-  },
-  {
-    "type": "missing_processing_instruction_close",
-    "named": true
-  },
-  {
-    "type": "missing_processing_target",
     "named": true
   },
   {
