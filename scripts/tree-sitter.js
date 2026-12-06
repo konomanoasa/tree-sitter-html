@@ -27,6 +27,15 @@ const fuzzOutputLimitBytes = 16 * 1024 * 1024;
 const fuzzTimeoutMs = 600_000;
 const queryTimeoutMs = 60_000;
 
+function resultStatus(result, command = "Tree-sitter CLI") {
+  if (result.error) throw result.error;
+  if (result.signal) {
+    process.stderr.write(`${command} terminated by ${result.signal}.\n`);
+    return 1;
+  }
+  return result.status ?? 1;
+}
+
 export function runTreeSitter(args, options = {}) {
   return spawnSync(cli, args, {
     cwd: root,
@@ -121,8 +130,7 @@ export function generateParsers(outputRoot = root) {
       stdio: "inherit",
     },
   );
-  if (result.error) throw result.error;
-  if (result.status !== 0) throw new Error("Parser generation failed.");
+  if (resultStatus(result) !== 0) throw new Error("Parser generation failed.");
 
   const grammar = JSON.parse(readFileSync(join(src, "grammar.json"), "utf8"));
   writeFileSync(join(src, "entities.h"), entityHeader);
@@ -132,8 +140,7 @@ export function generateParsers(outputRoot = root) {
 export function buildParser(output) {
   mkdirSync(dirname(output), { recursive: true });
   const result = runTreeSitter(["build", "--output", output, root]);
-  if (result.error) throw result.error;
-  if (result.status !== 0)
+  if (resultStatus(result) !== 0)
     throw new Error(result.stderr || result.stdout || "Parser build failed.");
 }
 
@@ -171,8 +178,7 @@ function testCorpus(args) {
       },
       stdio: "inherit",
     });
-    if (result.error) throw result.error;
-    return result.status ?? 1;
+    return resultStatus(result);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -193,8 +199,8 @@ function fuzzParser(args) {
     );
     process.stdout.write(result.stdout ?? "");
     process.stderr.write(result.stderr ?? "");
-    if (result.error) throw result.error;
-    if (result.status !== 0) return result.status ?? 1;
+    const status = resultStatus(result);
+    if (status !== 0) return status;
     return /^[1-9][0-9]* .+ corpus tests failed fuzzing$/m.test(
       result.stdout + result.stderr,
     )
@@ -209,8 +215,7 @@ if (import.meta.main === undefined) {
   throw new Error("Node.js 24.21.0 or later is required.");
 }
 
-if (import.meta.main) {
-  const args = process.argv.slice(2);
+function main(args) {
   if (
     ["generate-all", "build-all", "check-queries"].includes(args[0]) &&
     args.length !== 1
@@ -218,9 +223,8 @@ if (import.meta.main) {
     throw new Error(`Usage: node scripts/tree-sitter.js ${args[0]}`);
   if (args[0] === "build-all") buildParser(join(root, "parsers", libraryName));
   else if (args[0] === "generate-all") generateParsers();
-  else if (args[0] === "test-corpus")
-    process.exitCode = testCorpus(args.slice(1));
-  else if (args[0] === "fuzz-all") process.exitCode = fuzzParser(args.slice(1));
+  else if (args[0] === "test-corpus") return testCorpus(args.slice(1));
+  else if (args[0] === "fuzz-all") return fuzzParser(args.slice(1));
   else if (args[0] === "check-queries") {
     const result = spawnSync("ts_query_ls", ["check", "--format", "queries"], {
       cwd: root,
@@ -228,17 +232,22 @@ if (import.meta.main) {
       killSignal: "SIGKILL",
       stdio: "inherit",
     });
-    if (result.error) throw result.error;
-    if (result.signal) {
-      process.stderr.write(`ts_query_ls terminated by ${result.signal}.\n`);
-    }
-    process.exitCode = result.status ?? 1;
+    return resultStatus(result, "ts_query_ls");
   } else {
     const result = runTreeSitter(args, {
       stdio: "inherit",
       cwd: process.cwd(),
     });
-    if (result.error) throw result.error;
-    process.exitCode = result.status ?? 1;
+    return resultStatus(result);
+  }
+  return 0;
+}
+
+if (import.meta.main) {
+  try {
+    process.exitCode = main(process.argv.slice(2));
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
   }
 }

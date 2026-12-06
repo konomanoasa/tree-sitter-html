@@ -63,6 +63,9 @@ static bool appropriate_name(TSLexer *lexer, enum Tag tag) {
 }
 
 enum { WINDOW_BYTES = 128, WINDOW_BITS = WINDOW_BYTES * 8 };
+// Formatting IDs use four bits. Zero means no element.
+enum { FORMAT_IDS = 15 };
+enum { ADOPTION_BLOCKS = 8, NOAHS_ARK = 3 };
 enum Stage { IDLE, PUSHING, POPPING };
 enum NamePrefix {
   AVOIDS_IGNORED_START = 1,
@@ -71,7 +74,6 @@ enum NamePrefix {
   NO_END_MATCH = 4,
   CAN_MATCH_END
 };
-// Lexemes split around input problems, kept in name_active.
 enum NameMode {
   NAME_ATTRIBUTE = 1,
   NAME_TAG,
@@ -79,7 +81,6 @@ enum NameMode {
   NAME_FRAGMENT_START
 };
 enum ElementSpace { HTML_SPACE, FOREIGN_SPACE, FOREIGN_SCOPE_BOUNDARY };
-// The outcome of the content_after_body issue on a resumed tag's delimiter.
 enum ResumeTag { RESUME_NONE, RESUME_INVALID, RESUME_INCOMPLETE };
 enum TemplateMode {
   NO_TEMPLATE,
@@ -96,7 +97,7 @@ enum {
   FRAME_BITS = TAG_BITS + 2,
   TAG_BYTES = (TAG_other + 7) / 8,
   FORM_NAME_WORDS = (TAG_other + 63) / 64,
-  FORM_WORDS = 9,
+  FORM_WORDS = 10,
   DENSE_NAMES = TAG_BYTES + 4 * HTML_OPEN_TAGS + TAG_other
 };
 typedef struct {
@@ -126,6 +127,12 @@ typedef struct {
 } FormatOrder;
 
 typedef struct {
+  uint64_t bits;
+  uint32_t count;
+  uint8_t period;
+} FormatHints;
+
+typedef struct {
   Owners owners;
   OwnerScan *planning;
   Label label;
@@ -135,8 +142,10 @@ typedef struct {
   uint32_t scope, form_level, form_floor;
   uint32_t foreign_level, foreign_floor;
   uint64_t form_names[FORM_NAME_WORDS];
-  uint32_t displaced[15], unchecked_formats;
+  uint32_t displaced[FORMAT_IDS], unchecked_formats, removal_child;
   uint32_t hint_remaining, hint_skip;
+  FormatHints hints;
+  uint16_t hint_offset, hint_size;
   FormatOrder change_order;
   uint32_t change_skip;
   uint32_t change_left;
@@ -144,22 +153,17 @@ typedef struct {
   bool change_rebuilt;
   uint8_t change_key, change_phase, change_width;
   uint64_t change_contexts;
-  uint64_t hint_bits;
-  uint8_t hint_count;
   bool hint_template;
-  uint16_t displaced_names, reconstructed;
+  uint16_t displaced_names, reconstructed, listed_formats;
+  uint16_t marker_ends, starts_after_clear;
   uint64_t format_order, format_context;
   uint8_t start_name_issue;
-  uint8_t script, template_mode, pending_token, name_prefix;
+  uint8_t script, template_mode, pending_token, name_prefix, prefix_format;
   bool ignore_select, frameset_root, form_pointer, frameset_disallowed;
   bool non_quirks, detached_form, tail_allows_html;
-  // Once the tokenizer enters PLAINTEXT, appended input cannot close elements.
   bool plaintext;
-  // The html element closes on the </html> after a nested </body>.
   bool tail_closes_html;
-  // The body element stays open below content resumed after </body>.
   bool body_ended;
-  // An HTML rule closed an integration point for the pending start tag.
   bool html_start;
   uint8_t resume_tag;
   uint32_t span_length, name_remaining;
@@ -169,6 +173,7 @@ typedef struct {
   uint32_t base;
   uint8_t duplicate[WINDOW_BYTES];
   char owner_cache[OWNER_BYTES];
+  char hint_cache[TREE_SITTER_SERIALIZATION_BUFFER_SIZE];
   uint8_t change_pattern[TREE_SITTER_SERIALIZATION_BUFFER_SIZE];
 } Scanner;
 
@@ -193,13 +198,11 @@ static void *grow(void *p, size_t *capacity, size_t width) {
   return result;
 }
 
-// If variable-length scope stamps exceed the dense layout, pack their
-// high bits separately. Both layouts leave room for the lexical phase.
 enum {
   SHORT_CHANGE_TRAILER = 16,
   MAX_CHOICE_TRAILER = 5 + 5 + 3 + 2 + 2 + 2 + 1 + 8 + 2,
   MAX_STATE_PREFIX = SHORT_CHANGE_TRAILER +
-    12 +
+    14 +
     2 * TAG_BYTES +
     DENSE_NAMES +
     4 * 5 +
@@ -349,7 +352,6 @@ static bool alnum_ascii(int32_t c) {
   return alpha(c) || (c >= '0' && c <= '9');
 }
 
-// Without exact, a name matches every reference it begins.
 static int entity_index(const char *name, bool exact) {
   size_t length = strlen(name) + exact;
   size_t lo = 0, hi = sizeof(entities) / sizeof(*entities);
@@ -438,8 +440,7 @@ static uint32_t numeric_character(uint32_t value) {
                                                                  : value;
 }
 
-// Decode in place after finding the attribute delimiter. A quote or an
-// ampersand produced by a reference cannot start a new token.
+// Decode after finding the delimiter so reference output cannot start a token.
 static size_t decode_attribute(int32_t *text, size_t length) {
   size_t out = 0;
   for (size_t i = 0; i < length;) {
@@ -569,7 +570,6 @@ static unsigned number_kind(uint32_t value, bool extendable) {
   if (surrogate(c)) return extendable ? REF_SURROGATE_PREFIX : REF_SURROGATE;
   if (noncharacter(c))
     return extendable ? REF_NONCHARACTER_PREFIX : REF_NONCHARACTER;
-  // Unlike the input stream rule, a reference to U+000D is a control.
   if (control(c) && c != '\t' && c != '\n' && c != '\f')
     return extendable ? REF_CONTROL_PREFIX : REF_CONTROL;
   return REF_DIGITS;
@@ -581,10 +581,12 @@ static bool template_table_rules(const Scanner *s) {
     s->template_mode == TEMPLATE_ROW;
 }
 
-// Characters and a br end tag that reach the in body rules set frameset-ok
-// to "not ok".
 static bool body_characters(const Scanner *s, const bool *valid) {
   return valid[DATA_TEXT] || (valid[AFTER_TEXT] && !s->frameset_root);
+}
+
+static bool in_body_characters(const Scanner *s, const bool *valid) {
+  return !s->region || valid[BEGIN_HTML] || valid[BEGIN_MATH_TEXT];
 }
 
 enum TableTextMode {
@@ -621,8 +623,6 @@ static bool can_complete_space(ReferenceNumber number) {
   return false;
 }
 
-// Classify the pending characters once. The grammar keeps the outcome while
-// the scanner reads their original text, references and input errors.
 static unsigned table_character_run(TSLexer *lexer) {
   while (!lexer->eof(lexer)) {
     int32_t c = lexer->lookahead;
@@ -678,8 +678,7 @@ static unsigned table_character_run(TSLexer *lexer) {
 static bool
 text_boundary(Scanner *s, TSLexer *lexer, const bool *valid, bool unfinished);
 
-// While EOF input can still complete a reference to ASCII whitespace, issues
-// that whitespace avoids stay incomplete.
+// A reference that can still become whitespace keeps the issue incomplete.
 static void reconstruct_formats(Scanner *s);
 
 static bool space_prefix_marker(Scanner *s, TSLexer *lexer, const bool *valid) {
@@ -778,7 +777,11 @@ static bool scan_reference(
     : !whitespace && valid[FRAMESET_REFERENCE] ? FRAMESET_REFERENCE
                                                : DATA_REFERENCE;
   if (!valid[begin]) return false;
-  if (begin == DATA_REFERENCE && !s->region && !valid[TABLE_RUN_END])
+  if (
+    begin == DATA_REFERENCE &&
+    in_body_characters(s, valid) &&
+    !valid[TABLE_RUN_END]
+  )
     reconstruct_formats(s);
   if (!whitespace && body_characters(s, valid)) s->frameset_disallowed = true;
   s->span_length = length;
@@ -822,8 +825,6 @@ static bool input_issue(TSLexer *lexer, unsigned token) {
   lexer->mark_end(lexer);
   return emit(lexer, token);
 }
-// Table and frameset rules ignore these characters as misplaced text, but table
-// text drops U+0000 on its own.
 static bool
 misplaced_input(unsigned problem, const bool *valid, enum TableTextMode table) {
   switch (problem) {
@@ -966,7 +967,6 @@ static bool closes_p(const Scanner *s, enum Tag t) {
       return false;
   }
 }
-// Start tags that end a caption or cell and that the body rules ignore.
 static bool table_structure(enum Tag tag) {
   switch (tag) {
     case TAG_caption:
@@ -1102,6 +1102,10 @@ typedef struct {
   enum Tag tag;
   size_t depth, markers, count, capacity;
   unsigned equal;
+  uint16_t ancestors;
+  bool consumed, adoption;
+  size_t first_block, children, removal_child, written[FORMAT_IDS];
+  uint32_t special_depth;
   bool *entries;
   uint64_t *keys;
   size_t key_count, key_capacity;
@@ -1110,8 +1114,10 @@ typedef struct {
 typedef struct {
   Attributes attrs;
   enum Tag tag;
-  size_t written, owner;
-  bool present, open;
+  size_t serial, written, owner, block_count, previous_hash;
+  uint64_t hash;
+  uint32_t special_depth, normal_depth;
+  bool open;
 } FormatEntry;
 
 typedef struct {
@@ -1120,8 +1126,15 @@ typedef struct {
 } FormatDecision;
 
 typedef struct {
+  size_t first, last;
+} FormatRange;
+
+typedef struct {
   FormatEntry *entries;
-  size_t count, capacity, depth, floor;
+  FormatRange *frames;
+  size_t frame_capacity, serial, names[FORMAT_IDS], *heads;
+  size_t *blocks, block_count, block_capacity;
+  size_t count, capacity, depth, floor, shadow_depth;
   unsigned char *ends;
   size_t end_count, end_capacity, needed;
   uint32_t ordinal, first_change;
@@ -1130,7 +1143,7 @@ typedef struct {
   FormatOrder initial_order, order;
   uint32_t order_start, order_end;
   bool tried_order;
-  uint16_t ambiguous;
+  uint16_t ambiguous, stale;
   bool nested_change, finished, rebuilt;
 } FormatForecast;
 
@@ -1158,8 +1171,13 @@ static bool same_open(const OpenName *open, const TagName *name) {
     !memcmp(open->name, label_bytes(name), name->size);
 }
 
+// Above FORMAT_ENDED, count ends consumed while the block keeps this frame in the CST.
+#define FORMAT_ENDED (((uint64_t)UINT32_MAX + 2) * 2)
+static unsigned formatting_id(enum Tag tag);
+
 static uint64_t end_scope(const Scanner *s, enum Tag tag, bool foreign) {
   enum EndScope rule = foreign ? END_FOREIGN : tags[tag].end_scope;
+  if (!foreign && rule == END_NORMAL && formatting_id(tag)) rule = END_SPECIAL;
   return ((uint64_t)s->end_depth[rule] + 1) * 2 + foreign;
 }
 
@@ -1173,8 +1191,6 @@ static bool in_end_scope(const Scanner *s, enum Tag tag, uint64_t saved) {
   if ((saved & 1) && across_detached_form(s))
     return saved >= ((uint64_t)s->foreign_floor + 1) * 2 + 1 &&
       saved <= end_scope(s, tag, true);
-  // A detached form stops separating special-element scopes. A newer
-  // special element still blocks all names below its own level.
   if (
     s->detached_form &&
     tags[tag].end_scope == END_SPECIAL &&
@@ -1186,6 +1202,8 @@ static bool in_end_scope(const Scanner *s, enum Tag tag, uint64_t saved) {
   return saved == end_scope(s, tag, (saved & 1) != 0);
 }
 static bool open_in_scope(const Scanner *s, enum Tag tag) {
+  if (s->listed_formats && (s->listed_formats & (1u << formatting_id(tag))))
+    return s->open[tag] && s->open[tag] < FORMAT_ENDED;
   return in_end_scope(s, tag, s->open[tag]);
 }
 
@@ -1197,8 +1215,7 @@ static void set_open(Scanner *s, enum Tag tag, bool html, uint64_t value) {
   else s->present[tag / 8] &= (uint8_t)~bit;
 }
 
-// A contiguous foreign subtree needs an ID distinct from every live name.
-// Overwritten entries and the enclosing region return on the grammar stack.
+// Use a foreign subtree ID distinct from every live name. Restore entries from the grammar stack.
 static uint8_t new_foreign_region(const Scanner *s) {
   bool used[UINT8_MAX + 1] = {false};
   for (unsigned i = 0; i < TAG_other; i++) used[s->foreign[i]] = true;
@@ -1280,8 +1297,6 @@ static bool extends_name(const TagName *name, enum Tag tag) {
     !memcmp(label_bytes(name), candidate, name->size);
 }
 
-// Arbitrary spellings are available while planning the subtree, including
-// names too long to save in the incremental scanner state.
 static bool arbitrary_end_prefix(Scanner *s, const TagName *name) {
   if (s->owners.prefix_match) return true;
   OwnerScan *plan = s->planning;
@@ -1322,7 +1337,6 @@ static bool custom_name(const TagName *name) {
     if (spelled(name, reserved[i])) return false;
   return true;
 }
-// Only &sol; and &plus; can occur in the attribute keywords being matched.
 static int32_t attribute_character(TSLexer *lexer) {
   int32_t c = lexer->lookahead;
   advance(lexer);
@@ -1443,7 +1457,6 @@ enum Scope {
   GROUP = 32,
   P_REQUIRES_END = 64,
   IN_TABLE = 128,
-  // An enclosing HTML anchor occurs after the last formatting marker.
   FORMATTING_ANCHOR = 256,
   BUTTON = 512,
   SELECT = 1024,
@@ -1461,16 +1474,13 @@ enum Scope {
   FORMAT_SHIFT = 20,
   FORMAT_MASK = 15u << FORMAT_SHIFT,
   FORMAT_BLOCK = 1u << 24,
-  SCOPE_MASK = (FORMAT_BLOCK << 1) - 1,
-  // These hold only up to the nearest default scope boundary.
+  FORMAT_INLINE = 1u << 25,
+  SCOPE_MASK = (FORMAT_INLINE << 1) - 1,
   DEFAULT_SCOPE = PARAGRAPH | BUTTON | SELECT | IN_RUBY,
-  // Foreign elements are not table scope boundaries.
   TABLE_SCOPE = IN_TABLE | TABLE_BODY | TABLE_BREAKOUT | CELL | ROW | GROUP
 };
 
-// Above every live scope stamp, including at the maximum nesting depth.
-#define FORMAT_ENDED (((uint64_t)UINT32_MAX + 2) * 2)
-static const enum Tag formatting_tags[] = {
+static const enum Tag formatting_tags[FORMAT_IDS] = {
   TAG_other,
   TAG_a,
   TAG_b,
@@ -1490,21 +1500,24 @@ static const enum Tag formatting_tags[] = {
 
 static enum Tag scoped_format(unsigned scope) {
   unsigned id = (scope & FORMAT_MASK) >> FORMAT_SHIFT;
-  return id < sizeof(formatting_tags) / sizeof(*formatting_tags)
-    ? formatting_tags[id]
-    : TAG_other;
+  return id < FORMAT_IDS ? formatting_tags[id] : TAG_other;
 }
 
 static unsigned formatting_id(enum Tag tag) {
-  for (
-    unsigned i = 1; i < sizeof(formatting_tags) / sizeof(*formatting_tags); i++
-  )
+  for (unsigned i = 1; i < FORMAT_IDS; i++)
     if (formatting_tags[i] == tag) return i;
   return 0;
 }
 
-// Newest displaced name first. A frame separates the entries already present
-// when it opened from those displaced while unwinding its descendants.
+// Adoption pops the inline element, but its range lasts until its descendants unwind.
+static unsigned ended_formats(const Scanner *s) {
+  unsigned ended = 0;
+  for (unsigned id = 1; id < FORMAT_IDS; id++)
+    ended += s->open[formatting_tags[id]] >= FORMAT_ENDED;
+  return ended;
+}
+
+// Store displaced names newest first. Each frame separates inherited and newly displaced entries.
 static void insert_displaced(Scanner *s, unsigned id, uint16_t earlier) {
   uint64_t order = s->format_order, result = 0;
   unsigned shift = 0;
@@ -1516,7 +1529,7 @@ static void insert_displaced(Scanner *s, unsigned id, uint16_t earlier) {
     uint16_t bit = (uint16_t)(1u << next);
     if (
       !next ||
-      next >= 15 ||
+      next >= FORMAT_IDS ||
       next == id ||
       !(s->displaced_names & bit) ||
       (kept & bit)
@@ -1535,6 +1548,14 @@ static void insert_displaced(Scanner *s, unsigned id, uint16_t earlier) {
   s->format_order = result;
 }
 
+static uint16_t older_formats(const Scanner *s, unsigned id) {
+  uint64_t order = s->format_order;
+  while (order && (order & 15) != id) order >>= 4;
+  uint16_t older = 0;
+  while (order >>= 4) older |= (uint16_t)(1u << (order & 15));
+  return older & s->displaced_names;
+}
+
 static uint16_t younger_formats(const Scanner *s, unsigned id) {
   uint16_t younger = 0;
   for (
@@ -1544,10 +1565,16 @@ static uint16_t younger_formats(const Scanner *s, unsigned id) {
   return younger & s->reconstructed;
 }
 
-// Each lane identifies reconstructed entries below a written element, a
-// special element, or an element that bounds the default scope, respectively.
+// Each lane identifies reconstructed entries below a written element after
+// the last special element, below a special element, or below an element that
+// bounds the default scope, respectively.
 static uint64_t format_lanes(uint16_t names) {
   return (uint64_t)names * UINT64_C(0x100010001);
+}
+
+static bool written_above_copy(const Scanner *s, unsigned id) {
+  uint64_t bit = UINT64_C(1) << id;
+  return (s->format_context & bit) && !((s->format_context >> 32) & bit);
 }
 
 static unsigned format_context_word(enum Tag tag, bool html) {
@@ -1567,18 +1594,62 @@ static void close_displaced(Scanner *s, unsigned id) {
   s->format_context &= format_lanes(s->reconstructed);
 }
 
+static const enum Tag formatting_markers[] = {
+  TAG_applet,
+  TAG_marquee,
+  TAG_object,
+  TAG_template,
+  TAG_td,
+  TAG_th,
+  TAG_caption
+};
+
 static bool formatting_marker(enum Tag tag) {
-  return tag == TAG_applet ||
-    tag == TAG_marquee ||
-    tag == TAG_object ||
-    tag == TAG_template ||
-    tag == TAG_td ||
-    tag == TAG_th ||
-    tag == TAG_caption;
+  for (
+    size_t i = 0; i < sizeof(formatting_markers) / sizeof(*formatting_markers);
+    i++
+  )
+    if (formatting_markers[i] == tag) return true;
+  return false;
 }
 
 static FormatForecast *format_forecast(const Scanner *s) {
   return s->planning ? s->planning->forecast : NULL;
+}
+
+static void attach_format(FormatForecast *f, size_t depth, size_t serial) {
+  FormatRange *r = &f->frames[depth - 1];
+  if (!r->first || r->first > serial) r->first = serial;
+  if (r->last < serial) r->last = serial;
+}
+
+static uint16_t copies_above(const Scanner *s) {
+  uint64_t lanes = s->format_context;
+  return s->reconstructed & (uint16_t)~(lanes | lanes >> 16 | lanes >> 32);
+}
+
+static bool adopted_at_level(const Scanner *s, unsigned id, uint64_t level) {
+  return (s->listed_formats & (1u << id)) &&
+    s->open[formatting_tags[id]] == level;
+}
+
+static bool current_is_copy(const Scanner *s) {
+  if (copies_above(s)) return true;
+  if ((s->scope & FORMAT_BLOCK) && s->listed_formats) {
+    uint64_t level = end_scope(s, TAG_b, false);
+    for (unsigned id = 1; id < FORMAT_IDS; id++)
+      if (adopted_at_level(s, id, level)) return true;
+  }
+  return false;
+}
+
+static void pop_copies(Scanner *s) {
+  FormatForecast *f = format_forecast(s);
+  if (f)
+    for (FormatEntry *e = f->entries + f->floor; e < f->entries + f->count; e++)
+      if (!e->written && e->open && e->owner == f->depth) e->open = false;
+  s->reconstructed &= (uint16_t)~copies_above(s);
+  s->format_context &= format_lanes(s->reconstructed);
 }
 
 static void reconstruct_formats(Scanner *s) {
@@ -1597,103 +1668,205 @@ static void reconstruct_formats(Scanner *s) {
   if (f->order.names) f->order.open = UINT32_MAX;
   for (size_t i = f->count; i > f->floor; i--) {
     FormatEntry *e = &f->entries[i - 1];
-    if (!e->present) continue;
     if (e->open) break;
     e->open = true;
     e->owner = f->depth;
+    attach_format(f, f->depth, e->serial);
+    e->block_count = f->block_count;
+    e->special_depth = s->end_depth[END_SPECIAL];
+    e->normal_depth = s->end_depth[END_NORMAL];
   }
 }
 
-static bool
-forecast_open(FormatForecast *f, enum Tag tag, bool html, TSLexer *lexer) {
+static size_t after_format_serial(const FormatForecast *f, size_t serial) {
+  size_t lo = 0, hi = f->count;
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo) / 2;
+    if (f->entries[mid].serial <= serial) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+static uint64_t format_key(size_t marker, enum Tag tag, const Attributes *a) {
+  uint64_t hash = (uint64_t)marker * TAG_COUNT + tag;
+  for (size_t i = 0; i < a->count; i++) {
+    const Name *name = &a->names[i];
+    hash = (hash ^ name->length) * UINT64_C(1099511628211);
+    hash = (hash ^ name->value_length) * UINT64_C(1099511628211);
+    for (size_t j = 0; j < name->length + name->value_length; j++)
+      hash = (hash ^ (uint32_t)name->text[j]) * UINT64_C(1099511628211);
+  }
+  return hash;
+}
+
+static void index_format(FormatForecast *f, FormatEntry *e) {
+  size_t *head = &f->heads[e->hash & (f->capacity - 1)];
+  e->previous_hash = *head;
+  *head = e->serial;
+}
+
+static void forecast_remove(FormatForecast *f, FormatEntry *e) {
+  if ((size_t)(e - f->entries) < f->floor) f->floor--;
+  unsigned id = formatting_id(e->tag);
+  f->names[id]--;
+  if (id && f->heads) {
+    size_t *link = &f->heads[e->hash & (f->capacity - 1)];
+    while (*link != e->serial)
+      link = &f->entries[after_format_serial(f, *link) - 1].previous_hash;
+    *link = e->previous_hash;
+  }
+  ts_free(e->attrs.names);
+  ts_free(e->attrs.text);
+  f->count--;
+  memmove(e, e + 1, (size_t)(f->entries + f->count - e) * sizeof(*e));
+}
+
+static bool forecast_open(Scanner *s, enum Tag tag, bool html, TSLexer *lexer) {
+  FormatForecast *f = format_forecast(s);
+  if (f->depth >= f->frame_capacity) {
+    FormatRange *frames = grow(f->frames, &f->frame_capacity, sizeof(*frames));
+    if (!frames) return false;
+    if (f->depth == 1) frames[0] = (FormatRange){0};
+    f->frames = frames;
+  }
+  f->frames[f->depth] = (FormatRange){0};
   f->depth++;
+  if (html && tags[tag].special) {
+    if (f->block_count == f->block_capacity) {
+      void *p = grow(f->blocks, &f->block_capacity, sizeof(*f->blocks));
+      if (!p) return false;
+      f->blocks = p;
+    }
+    f->blocks[f->block_count++] = f->depth;
+  }
   if (!html || (!formatting_id(tag) && !formatting_marker(tag))) return true;
   if (f->count == f->capacity) {
     void *p = grow(f->entries, &f->capacity, sizeof(*f->entries));
     if (!p) return false;
     f->entries = p;
+    if (f->count) {
+      ts_free(f->heads);
+      f->heads = ts_calloc(f->capacity, sizeof(*f->heads));
+      if (!f->heads) return false;
+      for (size_t i = 0; i < f->count; i++)
+        if (formatting_id(f->entries[i].tag)) index_format(f, &f->entries[i]);
+    }
   }
   FormatEntry *e = &f->entries[f->count++];
   *e = (FormatEntry){
     .tag = tag,
+    .serial = ++f->serial,
     .written = f->depth,
-    .open = true,
-    .present = true
+    .open = true
   };
+  attach_format(f, f->depth, e->serial);
+  f->names[formatting_id(tag)]++;
+  e->normal_depth = s->end_depth[END_NORMAL];
+  e->block_count = f->block_count;
+  e->special_depth = s->end_depth[END_SPECIAL];
   if (formatting_marker(tag)) {
-    e->owner = f->floor;
     f->floor = f->count;
     return true;
   }
-  if (!formatting_attributes(&e->attrs, lexer)) return false;
-  unsigned equal = 0;
   for (size_t i = f->count - 1; i > f->floor; i--) {
     FormatEntry *older = &f->entries[i - 1];
+    if (older->tag == tag) {
+      if (!older->written && older->open) {
+        f->ambiguous |= (uint16_t)(1u << formatting_id(tag));
+        if (!f->shadow_depth) f->shadow_depth = f->depth;
+      }
+      break;
+    }
+  }
+  if (!formatting_attributes(&e->attrs, lexer)) return false;
+  size_t marker = f->floor ? f->entries[f->floor - 1].serial : 0;
+  e->hash = format_key(marker, tag, &e->attrs);
+  if (f->heads) index_format(f, e);
+  unsigned equal = 0;
+  size_t candidate = e->previous_hash;
+  for (size_t i = f->count - 1; i > f->floor;) {
+    if (f->heads) {
+      if (candidate <= marker) break;
+      i = after_format_serial(f, candidate);
+    }
+    FormatEntry *older = &f->entries[i - 1];
+    candidate = older->previous_hash;
+    i--;
     if (
-      older->present &&
       older->tag == tag &&
+      older->hash == e->hash &&
       same_attributes(&older->attrs, &e->attrs) &&
-      ++equal == 3
+      ++equal == NOAHS_ARK
     ) {
       if (!older->written) f->ambiguous |= (uint16_t)(1u << formatting_id(tag));
-      older->present = false;
+      forecast_remove(f, older);
       break;
     }
   }
   return true;
 }
 
-static void forecast_pop(FormatForecast *f, unsigned finish) {
-  for (size_t i = f->count; i > 0; i--) {
+static void forecast_pop(
+  FormatForecast *f,
+  unsigned finish,
+  bool removed,
+  bool clear_marker
+) {
+  if (clear_marker && f->floor) {
+    size_t marker = f->floor - 1;
+    while (f->count > marker) forecast_remove(f, &f->entries[f->count - 1]);
+    while (f->floor && !formatting_marker(f->entries[f->floor - 1].tag))
+      f->floor--;
+  }
+  // Creation serials stay ordered after erasure, so search only this frame's serial range.
+  FormatRange range = f->frames ? f->frames[f->depth - 1] : (FormatRange){0};
+  size_t last = range.last ? after_format_serial(f, range.last) : 0;
+  for (size_t i = last; i > 0 && f->entries[i - 1].serial >= range.first; i--) {
     FormatEntry *e = &f->entries[i - 1];
     if (e->written == f->depth) {
       if (formatting_marker(e->tag)) {
-        for (size_t j = i; j < f->count; j++) {
-          ts_free(f->entries[j].attrs.text);
-          ts_free(f->entries[j].attrs.names);
-        }
-        f->count = i - 1;
-        f->floor = e->owner;
-      } else {
+        // A stack pop leaves the marker visible to later end tags.
+        e->written = 0;
+        for (unsigned id = 0; id < FORMAT_IDS; id++)
+          if (f->names[id]) f->stale |= (uint16_t)(1u << id);
+      } else if (finish != MISSING_END) forecast_remove(f, e);
+      else {
         e->written = 0;
         e->open = false;
-        if (finish != MISSING_END) e->present = false;
       }
     } else if (!e->written && e->open && e->owner == f->depth) {
-      e->open = false;
+      if (removed) {
+        e->owner--;
+        if (e->owner) attach_format(f, e->owner, e->serial);
+      } else e->open = false;
     }
   }
+  if (f->block_count && f->blocks[f->block_count - 1] == f->depth)
+    f->block_count--;
+  if (f->shadow_depth == f->depth) f->shadow_depth = 0;
   f->depth--;
-  while (f->count > f->floor && !f->entries[f->count - 1].present) {
-    FormatEntry *last = &f->entries[--f->count];
-    ts_free(last->attrs.names);
-    ts_free(last->attrs.text);
-  }
 }
 
 static FormatEntry *forecast_entry(FormatForecast *f, enum Tag tag) {
   for (size_t i = f->count; i > f->floor; i--) {
     FormatEntry *e = &f->entries[i - 1];
-    if (e->present && e->tag == tag) return e;
+    if (e->tag == tag) return e;
   }
   return NULL;
 }
 
-// An end removes the youngest surviving occurrence of its name. When the
-// reconstructed stack shrinks, everything below the cut stays in order.
 static unsigned
 ordered_end(FormatOrder *order, unsigned id, const uint32_t *counts) {
   if (!counts[id]) return STRAY_END;
-  unsigned frequency[15] = {0}, width = 0;
+  unsigned frequency[FORMAT_IDS] = {0}, width = 0;
   for (uint64_t names = order->names; names; names >>= 4) {
     frequency[names & 15]++;
     width++;
   }
   if (!frequency[id]) return STRAY_END;
 
-  // Each slot in the word occurs once per repetition. Find its youngest
-  // surviving copy, and its youngest copy below the open-stack boundary.
-  uint32_t seen[15] = {0};
+  uint32_t seen[FORMAT_IDS] = {0};
   unsigned slot = 0;
   uint64_t selected = 0, top = 0;
   for (uint64_t names = order->names; names; names >>= 4) {
@@ -1720,7 +1893,6 @@ static FormatOrder reconstructed_order(const FormatForecast *f) {
   uint32_t count = 0;
   for (size_t i = f->floor; i < f->count; i++) {
     const FormatEntry *e = &f->entries[i];
-    if (!e->present) continue;
     if (e->written || !e->open || e->owner != f->depth) return (FormatOrder){0};
     unsigned id = formatting_id(e->tag);
     if (count < 16) names |= (uint64_t)id << (4 * count);
@@ -1745,8 +1917,8 @@ enum ChangeKey {
   CHANGE_CHOICES
 };
 
-static unsigned read_format_name(TSLexer *lexer) {
-  char name[8];
+static enum Tag read_format_tag(TSLexer *lexer) {
+  char name[9];
   size_t n = 0;
   while (n < sizeof(name) && alpha(lexer->lookahead)) {
     name[n++] = (char)fold(lexer->lookahead);
@@ -1757,11 +1929,18 @@ static unsigned read_format_name(TSLexer *lexer) {
     n == sizeof(name) ||
     (!tag_end(lexer->lookahead) && !lexer->eof(lexer))
   )
-    return 0;
+    return TAG_other;
   name[n] = 0;
-  for (unsigned id = 1; id < 15; id++)
-    if (!strcmp(name, tags[formatting_tags[id]].name)) return id;
-  return 0;
+  for (unsigned id = 1; id < FORMAT_IDS; id++)
+    if (!strcmp(name, tags[formatting_tags[id]].name))
+      return formatting_tags[id];
+  for (
+    size_t i = 0; i < sizeof(formatting_markers) / sizeof(*formatting_markers);
+    i++
+  )
+    if (!strcmp(name, tags[formatting_markers[i]].name))
+      return formatting_markers[i];
+  return TAG_other;
 }
 
 static unsigned following_end_name(TSLexer *lexer) {
@@ -1773,12 +1952,11 @@ static unsigned following_end_name(TSLexer *lexer) {
   advance(lexer);
   if (lexer->lookahead != '/') return 0;
   advance(lexer);
-  unsigned id = read_format_name(lexer);
+  unsigned id = formatting_id(read_format_tag(lexer));
   spaces(lexer);
   return lexer->lookahead == '>' ? id : 0;
 }
 
-// Equal-name relationships also survive a renaming of all the ends in a run.
 static unsigned following_end_pattern(TSLexer *lexer, unsigned id) {
   unsigned next = following_end_name(lexer);
   if (!next) return 0;
@@ -1796,7 +1974,6 @@ static unsigned displaced_end_token(const Scanner *s, unsigned id) {
   return RECONSTRUCTED_END;
 }
 
-// Each name has a separate lane for absent, closed, crossed and current entries.
 static unsigned format_end_context(const Scanner *s, unsigned id) {
   if (!s->displaced[id]) return id;
   unsigned token = displaced_end_token(s, id);
@@ -1844,7 +2021,6 @@ static unsigned choice_bits(unsigned mask) {
   return !rest ? 0 : rest & (rest - 1) ? 2 : 1;
 }
 
-// A projection uses the same low-to-high order when building and reading a row.
 static unsigned choice_column(unsigned features, unsigned selected) {
   unsigned column = 0;
   for (unsigned bit = 1; selected; bit <<= 1) {
@@ -1888,7 +2064,7 @@ static unsigned next_format_choice(
     rank |= (unsigned)((ranks[(index + kept) / 8] >> ((index + kept) % 8)) & 1)
       << kept;
   unsigned code;
-  if (!(s->change_contexts & (UINT64_C(1) << state))) code = 0;
+  if (!mask || !(s->change_contexts & (UINT64_C(1) << state))) code = 0;
   else if (kept == bits) code = choice_code(mask, rank);
   else {
     // A missing rank leaves several possible results. Code zero stands for
@@ -1909,7 +2085,6 @@ static unsigned next_format_choice(
   return code;
 }
 
-// A correction for a descendant is consumed at its own grammar depth.
 static unsigned
 next_format_result(Scanner *s, TSLexer *lexer, enum Tag tag, unsigned token) {
   if (!s->change_left || s->planning) return token;
@@ -1955,12 +2130,21 @@ next_format_result(Scanner *s, TSLexer *lexer, enum Tag tag, unsigned token) {
   return token;
 }
 
-// A sibling's written element can end while its formatting entries are still
-// live. Keep those identities through the sibling sequence during lookahead.
+// Keep live formatting entries across sibling boundaries during lookahead.
 static unsigned
 forecast_end(Scanner *s, TSLexer *lexer, enum Tag tag, unsigned original) {
   FormatForecast *f = format_forecast(s);
-  if (!f) return next_format_result(s, lexer, tag, original);
+  if (!f) {
+    unsigned result = next_format_result(s, lexer, tag, original);
+    if (
+      s->open[tag] >= FORMAT_ENDED &&
+      original == STRAY_END &&
+      result != STRAY_END
+    )
+      s->open[tag] += 2;
+    return result;
+  }
+  f->ambiguous |= f->stale;
   uint32_t ordinal = f->ordinal++;
   FormatEntry *e = forecast_entry(f, tag);
   if (!f->tried_order && f->depth > 1 && e && !e->written && e->open) {
@@ -1968,35 +2152,62 @@ forecast_end(Scanner *s, TSLexer *lexer, enum Tag tag, unsigned original) {
     f->order = f->initial_order = reconstructed_order(f);
     f->order_start = ordinal;
   }
+  bool written = e && e->written;
   unsigned result = original;
+  bool reconstructed_here = e && !e->written && e->open && e->owner == f->depth;
   if (!e || !e->written) {
     if (!e || !e->open) result = STRAY_END;
     else {
-      result = original == NESTED_ELEMENT && e->owner < f->depth
+      result = e->owner < f->depth &&
+          (original == NESTED_ELEMENT ||
+            e->special_depth < s->end_depth[END_SPECIAL])
         ? NESTED_ELEMENT
         : RECONSTRUCTED_END;
+      uint16_t closed = 0;
       for (FormatEntry *child = e + 1; child < f->entries + f->count; child++) {
-        if (child->present && child->open && !child->written) {
+        if (child->open && !child->written) {
           child->open = false;
-          for (FormatEntry *prior = f->entries + f->floor; prior < e; prior++)
-            if (prior->present && prior->open && prior->tag == child->tag)
-              f->ambiguous |= (uint16_t)(1u << formatting_id(child->tag));
+          closed |= (uint16_t)(1u << formatting_id(child->tag));
           result = NESTED_ELEMENT;
         }
       }
+      closed &= (uint16_t)~f->ambiguous;
+      for (
+        FormatEntry *prior = f->entries + f->floor; closed && prior < e; prior++
+      )
+        if (prior->open) {
+          uint16_t bit = (uint16_t)(1u << formatting_id(prior->tag));
+          f->ambiguous |= closed & bit;
+          closed &= (uint16_t)~bit;
+        }
     }
-    if (e) e->present = false;
+    if (e) forecast_remove(f, e);
   }
-  bool reconstructed_here = e && !e->written && e->open && e->owner == f->depth;
   if (
     (!reconstructed_here && !f->ambiguous) ||
     (!e && !(f->ambiguous & (1u << formatting_id(tag))))
   )
     result = original;
+  if (
+    written &&
+    s->open[tag] >= FORMAT_ENDED &&
+    e->normal_depth == s->end_depth[END_NORMAL] &&
+    e->special_depth < s->end_depth[END_SPECIAL]
+  ) {
+    result = NESTED_ELEMENT;
+    if (!f->shadow_depth || e->written < f->shadow_depth)
+      f->shadow_depth = e->written;
+    forecast_remove(f, e);
+    e = NULL;
+  }
+  if (
+    s->open[tag] >= FORMAT_ENDED && original == STRAY_END && result != STRAY_END
+  )
+    s->open[tag] += 2;
   bool reprocess = !e &&
     result != original &&
     f->depth == 1 &&
-    s->open[tag] != FORMAT_ENDED &&
+    s->open[tag] < FORMAT_ENDED &&
     open_in_scope(s, tag);
   if (reprocess) f->finished = true;
   unsigned code = format_code(result) - 1;
@@ -2046,28 +2257,64 @@ forecast_end(Scanner *s, TSLexer *lexer, enum Tag tag, unsigned original) {
   return result;
 }
 
-// Include apparent tags in quoted attributes and raw text: a false positive
-// only asks the LR trace to check their real context.
-static bool may_cross_formats(TSLexer *lexer, enum Tag first) {
+static bool clears_marker_on_pop(enum Tag tag) {
+  return tag == TAG_caption ||
+    tag == TAG_td ||
+    tag == TAG_th ||
+    tag == TAG_template;
+}
+
+// Lookalike tags only widen the bounds. Cache the scan through EOF for later sibling probes.
+static bool scan_format_suffix(
+  Scanner *s,
+  TSLexer *lexer,
+  enum Tag first,
+  bool find_crossing
+) {
+  bool known = s->marker_ends != 0;
+  uint16_t possible = s->marker_ends & ~1u;
+  if (known && !possible) return false;
+  bool marker = formatting_marker(first);
+  bool clear = clears_marker_on_pop(first) ||
+    s->open[TAG_caption] ||
+    s->open[TAG_td] ||
+    s->open[TAG_th] ||
+    s->open[TAG_template];
   uint16_t seen = (uint16_t)(1u << formatting_id(first)), repeated = 0,
            ends = 0;
+  uint16_t starts = clear ? seen & ~1u : 0;
+  bool crossing = false;
   while (!lexer->eof(lexer)) {
     int32_t c = lexer->lookahead;
     advance(lexer);
     if (c != '<') continue;
     bool end = lexer->lookahead == '/';
     if (end) advance(lexer);
-    unsigned id = read_format_name(lexer);
-    if (!id) continue;
-    uint16_t bit = (uint16_t)(1u << id);
-    if (end) ends |= bit;
-    else {
-      repeated |= seen & bit;
-      seen |= bit;
+    enum Tag tag = read_format_tag(lexer);
+    if (end ? formatting_marker(tag) : clears_marker_on_pop(tag)) clear = true;
+    if (!end && formatting_marker(tag)) marker = true;
+    unsigned id = formatting_id(tag);
+    if (id) {
+      uint16_t bit = (uint16_t)(1u << id);
+      if (end) {
+        if (repeated && (seen & bit)) crossing = true;
+        ends |= bit;
+      } else {
+        if (clear) starts |= bit;
+        repeated |= seen & bit;
+        seen |= bit;
+      }
     }
-    if (repeated & ends) return true;
+    if ((repeated & ends) || (marker && (seen & (ends | possible))))
+      crossing = true;
+    if (find_crossing && crossing && (known || !marker)) return true;
   }
-  return false;
+  if (!known && marker) {
+    // Bit zero records a scan even with no formatting end tags.
+    s->marker_ends = ends | 1u;
+    s->starts_after_clear = starts;
+  }
+  return crossing;
 }
 
 static bool load_format_hints(Scanner *s, TSLexer *lexer);
@@ -2099,8 +2346,7 @@ static bool reconstructing_start(enum Tag tag) {
   }
 }
 
-// A hash collision can only disable the batch optimization. Actual eviction
-// always compares the complete normalized attribute sets.
+// Hash collisions can disable batching. Eviction compares normalized attributes and marker counts.
 static bool
 record_format_key(FormattingProbe *p, enum Tag tag, const Attributes *a) {
   if (p->key_count == p->key_capacity) {
@@ -2108,15 +2354,7 @@ record_format_key(FormattingProbe *p, enum Tag tag, const Attributes *a) {
     if (!keys) return false;
     p->keys = keys;
   }
-  uint64_t hash = tag;
-  for (size_t i = 0; i < a->count; i++) {
-    const Name *name = &a->names[i];
-    hash = (hash ^ name->length) * UINT64_C(1099511628211);
-    hash = (hash ^ name->value_length) * UINT64_C(1099511628211);
-    for (size_t j = 0; j < name->length + name->value_length; j++)
-      hash = (hash ^ (uint32_t)name->text[j]) * UINT64_C(1099511628211);
-  }
-  p->keys[p->key_count++] = hash;
+  p->keys[p->key_count++] = format_key(p->markers, tag, a);
   return true;
 }
 
@@ -2126,10 +2364,10 @@ static int compare_keys(const void *left, const void *right) {
 }
 
 static bool no_evictions(FormattingProbe *p) {
-  if (p->key_count < 4) return true;
+  if (p->key_count <= NOAHS_ARK) return true;
   qsort(p->keys, p->key_count, sizeof(*p->keys), compare_keys);
-  for (size_t i = 3; i < p->key_count; i++)
-    if (p->keys[i] == p->keys[i - 3]) return false;
+  for (size_t i = NOAHS_ARK; i < p->key_count; i++)
+    if (p->keys[i] == p->keys[i - NOAHS_ARK]) return false;
   return true;
 }
 
@@ -2137,6 +2375,8 @@ static void
 probe_format_start(OwnerScan *plan, enum Tag tag, bool html, TSLexer *lexer) {
   FormattingProbe *p = plan->probe;
   p->depth++;
+  if (html && tags[tag].special && !p->first_block) p->first_block = p->depth;
+  if (html && formatting_id(tag)) p->written[formatting_id(tag)]++;
   if (html && formatting_marker(tag)) p->markers++;
   if (!html || !formatting_id(tag)) return;
   Attributes a = {0};
@@ -2160,8 +2400,29 @@ probe_format_start(OwnerScan *plan, enum Tag tag, bool html, TSLexer *lexer) {
 
 static void probe_format_end(OwnerScan *plan, enum Tag tag) {
   FormattingProbe *p = plan ? plan->probe : NULL;
-  if (p && !p->markers && p->tag == tag && p->count)
-    p->equal -= p->entries[--p->count];
+  if (!p || p->markers || p->tag != tag) return;
+  if (p->count) p->equal -= p->entries[--p->count];
+  else p->consumed = true;
+}
+
+static void probe_adoption(Scanner *s, enum Tag tag, bool unfinished) {
+  FormattingProbe *p = s->planning ? s->planning->probe : NULL;
+  if (!p) return;
+  p->adoption = true;
+  if (
+    !unfinished &&
+    tag != p->tag &&
+    !p->written[formatting_id(tag)] &&
+    p->first_block > 4 &&
+    s->open[tag] / 2 + ADOPTION_BLOCKS >= (uint64_t)p->special_depth + 2
+  )
+    p->removal_child = p->children + 1;
+}
+
+static unsigned saved_format_word(enum Tag tag, bool html) {
+  if (html && formatting_marker(tag)) return 9;
+  if (html && tag == TAG_form) return 3 + FORM_NAME_WORDS;
+  return html && formatting_id(tag) ? 3 : 1;
 }
 
 static bool plan_format(Scanner *s, TSLexer *lexer);
@@ -2284,7 +2545,7 @@ static unsigned child_scope(const Scanner *s, enum Tag tag, bool custom) {
 }
 static bool closes_scoped(const Scanner *s, enum Tag next) {
   unsigned scope = s->scope;
-  unsigned implied = scope & IMPLIED_MASK;
+  unsigned implied = current_is_copy(s) ? 0 : scope & IMPLIED_MASK;
   if (
     implied &&
     (scope & SELECT) &&
@@ -2303,9 +2564,16 @@ static bool closes_scoped(const Scanner *s, enum Tag next) {
     return true;
   if (next == TAG_table && (scope & TABLE_BODY)) return true;
   if ((scope & TABLE_BREAKOUT) && table_structure(next)) return true;
+  if (next == TAG_a || next == TAG_nobr) {
+    unsigned id = formatting_id(next);
+    if (
+      s->displaced[id] ? written_above_copy(s, id)
+                       : open_in_scope(s, next) &&
+          (next == TAG_nobr || (scope & FORMATTING_ANCHOR))
+    )
+      return true;
+  }
   if (
-    (next == TAG_a && (scope & FORMATTING_ANCHOR) && open_in_scope(s, TAG_a)) ||
-    (next == TAG_nobr && open_in_scope(s, TAG_nobr)) ||
     (next == TAG_button && (scope & BUTTON)) ||
     ((next == TAG_select || next == TAG_input) && (scope & SELECT))
   )
@@ -2338,7 +2606,6 @@ static bool closes_scoped(const Scanner *s, enum Tag next) {
            next == TAG_colgroup) &&
     (scope & (GROUP | ROW | CELL));
 }
-// Content below a misplaced table child keeps the table insertion modes.
 static bool fostered(const Scanner *s) {
   return (s->scope & TABLE_BREAKOUT) && !open_in_scope(s, TAG_caption);
 }
@@ -2382,7 +2649,7 @@ static enum TemplateMode template_mode_for_start(enum Tag tag) {
   }
 }
 
-static bool prevents_frameset(enum Tag tag, TSLexer *lexer) {
+static bool prevents_frameset(enum Tag tag, bool hidden) {
   switch (tag) {
     case TAG_applet:
     case TAG_area:
@@ -2409,7 +2676,7 @@ static bool prevents_frameset(enum Tag tag, TSLexer *lexer) {
     case TAG_xmp:
       return true;
     case TAG_input:
-      return !tag_matches(lexer, HIDDEN_INPUT);
+      return !hidden;
     default:
       return false;
   }
@@ -2513,7 +2780,8 @@ static bool begin_element(
   Scanner *s,
   TSLexer *lexer,
   const TagName *name,
-  unsigned context
+  unsigned context,
+  bool hidden
 ) {
   enum Tag tag = name->tag;
   if (s->hint_skip && s->hint_skip != UINT32_MAX) s->hint_skip++;
@@ -2527,7 +2795,8 @@ static bool begin_element(
   )
     context = BEGIN_HTML;
   if (context == BEGIN_MATH_TEXT)
-    context = spelled(name, "mglyph") || spelled(name, "malignmark")
+    context = !current_is_copy(s) &&
+        (spelled(name, "mglyph") || spelled(name, "malignmark"))
       ? BEGIN_MATH
       : BEGIN_HTML;
   if (context == BEGIN_ANNOTATION)
@@ -2535,19 +2804,21 @@ static bool begin_element(
   if (
     (s->displaced_names || format_forecast(s)) &&
     context == BEGIN_HTML &&
-    reconstructing_start(tag)
+    reconstructing_start(tag) &&
+    !(hidden && (token == TABLE_ELEMENT || fostered(s)))
   ) {
     if (tag == TAG_a || tag == TAG_nobr) {
       unsigned id = formatting_id(tag);
       if (s->displaced[id]) close_displaced(s, id);
       FormatForecast *f = format_forecast(s);
       FormatEntry *e = f ? forecast_entry(f, tag) : NULL;
-      if (e) e->present = false;
+      if (e) forecast_remove(f, e);
     }
     reconstruct_formats(s);
   }
+  if (context == BEGIN_HTML && table_structure(tag)) pop_copies(s);
   if (!s->frameset_disallowed && context == BEGIN_HTML)
-    s->frameset_disallowed = prevents_frameset(tag, lexer);
+    s->frameset_disallowed = prevents_frameset(tag, hidden);
   Label *label = &s->label;
   *label = (Label){
     .stage = PUSHING,
@@ -2572,16 +2843,19 @@ static bool begin_element(
   unsigned scope = html
     ? child_scope(s, tag, custom_name(name))
     : P_REQUIRES_END | (s->scope & (TABLE_SCOPE | FORMATTING_ANCHOR));
-  scope &= ~(FORMAT_MASK | FORMAT_BLOCK);
+  scope &= ~(FORMAT_MASK | FORMAT_BLOCK | FORMAT_INLINE);
   if (html) {
     unsigned format = formatting_id(tag);
     if (format) scope |= format << FORMAT_SHIFT;
-    else if (
-      tags[tag].special &&
-      (s->scope & FORMAT_MASK) &&
-      !(s->scope & FORMAT_BLOCK)
-    )
-      scope |= (s->scope & FORMAT_MASK) | FORMAT_BLOCK;
+    else {
+      for (unsigned id = 1; id < FORMAT_IDS; id++)
+        if (open_in_scope(s, formatting_tags[id])) {
+          scope |= tags[tag].special
+            ? FORMAT_BLOCK
+            : FORMAT_INLINE | (ended_formats(s) << FORMAT_SHIFT);
+          break;
+        }
+    }
   }
   s->start_name_issue = html ? (uint8_t)misplaced_start_name(s, tag) : 0;
   if (token == TABLE_ELEMENT) scope |= TABLE_BREAKOUT;
@@ -2596,20 +2870,19 @@ static bool begin_element(
   if (tag == TAG_other) previous = s->owners.owner;
   else if (!html) previous = s->foreign[tag];
   else {
-    // Measure from the parent scope so a repeated nesting pattern uses
-    // the same frame size at every depth.
+    // Measure from parent scope so repeated nesting has a constant frame size.
     uint64_t outer = s->open[tag];
     // An out-of-scope formatting anchor loses its stack entry when the new
     // anchor's name is fixed. Its written descendants still own their ranges.
     if (
       tag == TAG_a &&
-      outer != FORMAT_ENDED &&
+      outer < FORMAT_ENDED &&
       (s->scope & FORMATTING_ANCHOR) &&
       !name->unfinished &&
       !open_in_scope(s, TAG_a)
     )
       outer = 0;
-    previous = outer == FORMAT_ENDED ? FORMAT_ENDED
+    previous = outer >= FORMAT_ENDED ? outer
       : outer ? 1 + (end_scope(s, tag, false) - outer) / 2
               : 0;
     if (tag == TAG_form) {
@@ -2630,17 +2903,16 @@ static bool begin_element(
   // restored at BOUNDARY_HTML, independently of the range of the CST node.
   if (html && tag == TAG_html) label->frame = 0;
   change_end_depth(s, tag, space, 1);
-  if (
-    format_forecast(s) && !forecast_open(format_forecast(s), tag, html, lexer)
-  ) {
+  if (format_forecast(s) && !forecast_open(s, tag, html, lexer)) {
     s->planning->failed = true;
     return false;
   }
   if (s->planning && s->planning->probe)
     probe_format_start(s->planning, tag, html, lexer);
   if (html && formatting_marker(tag)) {
+    label->prepare_owner = !s->marker_ends && s->listed_formats;
     label->form_words[0] = s->reconstructed;
-    for (unsigned i = 1; i < 15; i++) {
+    for (unsigned i = 1; i < FORMAT_IDS; i++) {
       unsigned word = (i + 1) / 2;
       label->form_words[word] |= (uint64_t)s->displaced[i]
         << ((i % 2 ? 0 : 32));
@@ -2660,18 +2932,22 @@ static bool begin_element(
   }
   if (html && formatting_id(tag)) {
     uint64_t saved = label->frame >> FRAME_BITS;
-    label->frame += saved << FRAME_BITS;
+    unsigned id = formatting_id(tag);
+    uint16_t bit = (uint16_t)(1u << id);
+    label->frame = (label->frame & ((1u << FRAME_BITS) - 1)) |
+      ((4 * saved + ((s->listed_formats & bit) ? 2 : 0)) << FRAME_BITS);
+    s->listed_formats |= bit;
     if (s->unchecked_formats) s->unchecked_formats--;
     else label->prepare_owner = !s->planning || !s->planning->probe;
-    unsigned id = formatting_id(tag);
     if (s->displaced_names) {
       label->form_words[0] |= (uint64_t)s->displaced_names << 16;
       label->form_word = 1;
     }
     if (s->displaced[id]) {
-      uint16_t bit = (uint16_t)(1u << id);
       label->form_words[0] |= (uint64_t)s->displaced[id] << 32;
       label->form_word = 1;
+      label->form_words[2] = older_formats(s, id);
+      if (label->form_words[2]) label->form_word = 3;
       s->displaced[id] = 0;
       s->displaced_names &= (uint16_t)~bit;
       s->reconstructed &= (uint16_t)~bit;
@@ -2683,11 +2959,24 @@ static bool begin_element(
     if (label->form_word <= word) label->form_word = (uint8_t)(word + 1);
   }
   uint64_t active = s->reconstructed;
-  s->format_context =
-    (s->format_context & format_lanes(s->reconstructed)) | active;
-  if (html && tags[tag].special) s->format_context |= active << 16;
+  s->format_context &= format_lanes(s->reconstructed);
+  if (html && tags[tag].special)
+    s->format_context = (s->format_context & ~active) | active << 16;
+  else s->format_context |= active;
   if (end_barriers(tag, space) & (1u << END_NORMAL))
     s->format_context |= active << 32;
+  if (s->listed_formats && (end_barriers(tag, space) & (1u << END_NORMAL))) {
+    unsigned word = saved_format_word(tag, html);
+    label->form_words[word] = s->listed_formats;
+    if (label->form_word <= word) label->form_word = (uint8_t)(word + 1);
+    s->listed_formats = 0;
+  }
+  if (s->removal_child) {
+    unsigned word = saved_format_word(tag, html);
+    label->form_words[word] |= (uint64_t)s->removal_child << 16;
+    if (label->form_word <= word) label->form_word = (uint8_t)(word + 1);
+    s->removal_child = 0;
+  }
   uint64_t stamp = end_scope(s, tag, !html);
   if (tag == TAG_other) {
     s->arbitrary_depth++;
@@ -2737,9 +3026,11 @@ static bool match_name(Scanner *s, TSLexer *lexer, const bool *valid) {
   Label *label = &s->label;
   if (label->stage == PUSHING) {
     if (label->prepare_owner) {
-      bool ok = (label->frame & 255) == TAG_other ? next_owner(s, lexer)
-                                                  : plan_format(s, lexer);
-      if (!ok) return false;
+      enum Tag tag = (enum Tag)(label->frame & 255);
+      if (formatting_marker(tag)) scan_format_suffix(s, lexer, tag, false);
+      else if (!(tag == TAG_other ? next_owner(s, lexer)
+                                  : plan_format(s, lexer)))
+        return false;
       label->prepare_owner = false;
     }
     if (label->save) {
@@ -2804,7 +3095,6 @@ static bool match_name(Scanner *s, TSLexer *lexer, const bool *valid) {
       (s->html_end != opened + 1u || space == HTML_SPACE)
     ? MATCHED_END
     : label->fallback;
-  // The parent scope is available only after the grammar restores its bits.
   if (
     label->following_start &&
     closes_scoped(s, (enum Tag)(label->following_start - 1))
@@ -2820,20 +3110,50 @@ static bool match_name(Scanner *s, TSLexer *lexer, const bool *valid) {
   uint64_t saved = label->frame >> FRAME_BITS;
   unsigned format = space == HTML_SPACE ? formatting_id((enum Tag)opened) : 0;
   bool evicted = format && (saved & 1);
-  if (format) saved /= 2;
+  bool removed = space == HTML_SPACE &&
+    opened == TAG_form &&
+    (s->detached_form || (finish == MATCHED_END && !s->open[TAG_template]));
+  if (format) {
+    uint16_t bit = (uint16_t)(1u << format);
+    if (saved & 2) s->listed_formats |= bit;
+    else s->listed_formats &= (uint16_t)~bit;
+    saved /= 4;
+    if (format == s->prefix_format) s->prefix_format = 0;
+  }
+  bool clear_marker = space == HTML_SPACE &&
+    formatting_marker((enum Tag)opened) &&
+    (finish == MATCHED_END || clears_marker_on_pop((enum Tag)opened));
   if (s->planning && s->planning->probe) {
     FormattingProbe *probe = s->planning->probe;
     if (format && finish == MATCHED_END)
       probe_format_end(s->planning, (enum Tag)opened);
-    if (space == HTML_SPACE && formatting_marker((enum Tag)opened))
-      probe->markers--;
-    probe->depth--;
+    if (clear_marker && probe->markers) probe->markers--;
+    if (format && probe->depth > 1) probe->written[format]--;
+    if (probe->first_block == probe->depth) probe->first_block = 0;
+    if (--probe->depth == 1) probe->children++;
   }
   if (format_forecast(s)) {
-    forecast_pop(format_forecast(s), finish);
+    forecast_pop(format_forecast(s), finish, removed, clear_marker);
     if (!format_forecast(s)->depth) return emit(lexer, finish);
   }
   uint64_t previous = leave_region(s, saved);
+  if (end_barriers((enum Tag)opened, space) & (1u << END_NORMAL)) {
+    unsigned word = saved_format_word((enum Tag)opened, space == HTML_SPACE);
+    s->listed_formats = (uint16_t)label->form_words[word];
+  }
+  if (space == HTML_SPACE && tags[opened].special && s->listed_formats) {
+    uint64_t level = end_scope(s, TAG_b, false);
+    for (unsigned id = 1; id < FORMAT_IDS; id++) {
+      enum Tag name = formatting_tags[id];
+      if (adopted_at_level(s, id, level)) {
+        set_open(s, name, true, FORMAT_ENDED);
+        if (!s->displaced[id]) insert_displaced(s, id, s->displaced_names);
+        s->displaced[id]++;
+        s->displaced_names |= (uint16_t)(1u << id);
+        s->reconstructed &= (uint16_t)~(1u << id);
+      }
+    }
+  }
   change_end_depth(s, (enum Tag)opened, space, -1);
   if (opened == TAG_other) {
     if (s->planning) {
@@ -2871,24 +3191,39 @@ static bool match_name(Scanner *s, TSLexer *lexer, const bool *valid) {
       s->displaced_names = 0;
       s->reconstructed = (uint16_t)label->form_words[0];
       s->format_order = label->form_words[8];
-      for (unsigned i = 1; i < 15; i++) {
+      for (unsigned i = 1; i < FORMAT_IDS; i++) {
         s->displaced[i] =
           (uint32_t)(label->form_words[(i + 1) / 2] >> (i % 2 ? 0 : 32));
         if (s->displaced[i]) s->displaced_names |= (uint16_t)(1u << i);
       }
-    } else {
+    } else if (!removed) {
       unsigned word = html && tag == TAG_form ? 2 + FORM_NAME_WORDS : 0;
       s->reconstructed &= (uint16_t)label->form_words[word];
     }
     if (format) {
       uint16_t bit = (uint16_t)(1u << format);
       uint32_t shadow = (uint32_t)(label->form_words[0] >> 32);
+      uint64_t consumed =
+        s->open[tag] >= FORMAT_ENDED ? (s->open[tag] - FORMAT_ENDED) / 2 : 0;
+      if (consumed > shadow) {
+        consumed -= shadow;
+        shadow = 0;
+        if (previous)
+          previous = previous >= FORMAT_ENDED
+            ? previous + 2 * consumed
+            : FORMAT_ENDED + 2 * (consumed - 1);
+      } else shadow -= (uint32_t)consumed;
       bool newly_displaced = finish == MISSING_END &&
         !evicted &&
         s->open[tag] &&
-        s->open[tag] != FORMAT_ENDED;
+        s->open[tag] < FORMAT_ENDED;
       if ((newly_displaced || shadow) && !s->displaced[format])
-        insert_displaced(s, format, (uint16_t)(label->form_words[0] >> 16));
+        insert_displaced(
+          s,
+          format,
+          (uint16_t)(newly_displaced ? label->form_words[0] >> 16
+                                     : label->form_words[2])
+        );
       if (shadow) {
         s->displaced[format] += shadow;
         s->displaced_names |= bit;
@@ -2900,9 +3235,16 @@ static bool match_name(Scanner *s, TSLexer *lexer, const bool *valid) {
         s->reconstructed &= (uint16_t)~bit;
       }
     }
-    if (html && previous && previous != FORMAT_ENDED)
+    if (html && previous && previous < FORMAT_ENDED)
       previous = end_scope(s, tag, false) - 2 * (previous - 1);
     set_open(s, tag, html, previous);
+  }
+  unsigned saved_word =
+    saved_format_word((enum Tag)opened, space == HTML_SPACE);
+  s->removal_child = (uint32_t)(label->form_words[saved_word] >> 16);
+  if (s->removal_child) {
+    s->unchecked_formats = 0;
+    if (!--s->removal_child) s->removal_child = UINT32_MAX;
   }
   unsigned word = format_context_word((enum Tag)opened, space == HTML_SPACE);
   s->format_context =
@@ -3076,7 +3418,6 @@ static bool scan_doctype_word(Scanner *s, TSLexer *lexer, bool name) {
   );
 }
 
-// ASCII-insensitive public identifier prefixes from the HTML initial insertion mode.
 static const char quirks_public_prefixes[][96] = {
   "+//silmaril//dtd html pro v0r11 19970101//",
   "-//as//dtd html 3.0 aswedit + extensions//",
@@ -3135,7 +3476,6 @@ static const char quirks_public_prefixes[][96] = {
   "-//webtechs//dtd mozilla html//",
 };
 
-// All exact identifiers and prefixes compared below fit in this bounded prefix.
 typedef char ModeIdentifier[sizeof(quirks_public_prefixes[0]) + 1];
 
 static bool read_mode_identifier(TSLexer *lexer, ModeIdentifier value) {
@@ -3366,7 +3706,7 @@ static bool raw_body(
 
 static bool
 implied_element(Scanner *s, TSLexer *lexer, enum Tag tag, unsigned token) {
-  begin_element(s, lexer, &(TagName){.tag = tag}, BEGIN_HTML);
+  begin_element(s, lexer, &(TagName){.tag = tag}, BEGIN_HTML, false);
   if (tag == TAG_body) s->frameset_disallowed = false;
   s->label.kind = (uint16_t)(IMPLIED_KIND_HTML + token - IMPLY_HTML);
   return emit(lexer, token);
@@ -3387,7 +3727,7 @@ static bool begin_document_section(
     s->tail_allows_html = !s->open[TAG_html];
     s->body_ended = false;
   } else if (tag == TAG_body) s->frameset_disallowed = true;
-  begin_element(s, lexer, &(TagName){.tag = tag}, BEGIN_HTML);
+  begin_element(s, lexer, &(TagName){.tag = tag}, BEGIN_HTML, false);
   return emit(lexer, token);
 }
 
@@ -3422,7 +3762,13 @@ static bool document_section(
     metadata(tag) &&
     tag != TAG_noscript
   ) {
-    return begin_element(s, lexer, &(TagName){.tag = tag}, AFTER_HEAD_ELEMENT);
+    return begin_element(
+      s,
+      lexer,
+      &(TagName){.tag = tag},
+      AFTER_HEAD_ELEMENT,
+      false
+    );
   }
   const enum Tag sections[] = {TAG_html, TAG_head, TAG_body};
   for (unsigned i = 0; i < sizeof(sections) / sizeof(*sections); i++) {
@@ -3520,7 +3866,6 @@ static bool ignored_start(const Scanner *s, enum Tag tag, const bool *valid) {
   }
 }
 
-// Only the html element can separate resumed content from the body element.
 static bool body_in_scope(const Scanner *s) {
   if (!s->body_ended) return open_in_scope(s, TAG_body);
   return s->end_depth[tags[TAG_body].end_scope] == (s->open[TAG_html] != 0);
@@ -3537,8 +3882,6 @@ static bool html_end_in_scope(const Scanner *s, enum Tag tag) {
   return open_in_scope(s, tag);
 }
 
-// The row, table body and caption rules close their element before a table
-// end tag without a table in table scope is ignored.
 static bool closes_table_part(const Scanner *s) {
   return !(s->scope & CELL) &&
     (open_in_scope(s, TAG_tr) ||
@@ -3655,7 +3998,7 @@ static bool foreign_breakout(const TagName *name, TSLexer *lexer) {
 static bool misnested_document_end(const Scanner *s) {
   if (s->arbitrary_depth || s->region) return true;
   for (enum Tag i = 0; i < TAG_other; i++) {
-    if (!s->open[i] || s->open[i] == FORMAT_ENDED) continue;
+    if (!s->open[i] || s->open[i] >= FORMAT_ENDED) continue;
     switch (i) {
       case TAG_dd:
       case TAG_dt:
@@ -3686,8 +4029,6 @@ static bool misnested_document_end(const Scanner *s) {
   return false;
 }
 
-// How the current element ends before this tag: the boundary token, the
-// outcome when the tag does not end it, and whether the tag implies its end.
 typedef struct {
   unsigned boundary, fallback;
   bool can_close, implied, omit_at_parent_end;
@@ -3719,7 +4060,7 @@ static CurrentEnd current_end(
   }
   if (valid[HEADING_BOUNDARY]) {
     current.boundary = HEADING_BOUNDARY;
-    current.implied = opening && heading(tag);
+    current.implied = opening && heading(tag) && !current_is_copy(s);
     if (closing && heading(tag)) current.fallback = MISMATCHED_HEADING_END;
   }
   if (valid[HEAD_NOSCRIPT_BOUNDARY]) {
@@ -3750,11 +4091,10 @@ static CurrentEnd current_end(
       current.omit_at_parent_end =
         omitted_before(s, (enum Tag)i, TAG_other, false, true) &&
         (i != TAG_p || !(s->scope & P_REQUIRES_END));
-    // Ruby and select implied ends depend on scope (closes_scoped).
-    // Only a current option also closes directly on option or optgroup.
     if (i == TAG_rt || i == TAG_rp || i == TAG_optgroup || i == TAG_option)
-      current.implied =
-        i == TAG_option && (tag == TAG_option || tag == TAG_optgroup);
+      current.implied = i == TAG_option &&
+        (tag == TAG_option || tag == TAG_optgroup) &&
+        !current_is_copy(s);
     else current.implied = may_omit;
     break;
   }
@@ -3800,10 +4140,8 @@ static bool element_boundary(
       }
     }
     if (valid[AFTER_FRAMESET_NOFRAMES] && tag == TAG_noframes)
-      return begin_element(s, lexer, name, AFTER_FRAMESET_NOFRAMES);
+      return begin_element(s, lexer, name, AFTER_FRAMESET_NOFRAMES, false);
     uint8_t ignored_token = tags[tag].kind == VOID ? KIND_VOID : IGNORED_START;
-    // Content after the body or frameset ignores these start tags. The in
-    // body rules handle html without leaving the after body mode.
     if (valid[TRAILING_START] && tag != TAG_html) {
       if (s->frameset_root) {
         s->pending_token = ignored_token;
@@ -3827,7 +4165,6 @@ static bool element_boundary(
   } else if (closing && s->html_end != tag + 1u) {
     if (valid[FOREIGN_BOUNDARY] && (tag == TAG_p || tag == TAG_br))
       return begin_end(s, lexer, FOREIGN_BOUNDARY, MISSING_END, NULL);
-    // These switch the insertion mode without closing an element.
     if (
       (tag == TAG_body || tag == TAG_html) &&
       !foreign_namesake(s, tag) &&
@@ -3862,17 +4199,17 @@ static bool element_boundary(
         return emit(lexer, USE_ACCEPTED + k);
       }
     }
-    if (s->displaced_names && valid[RECONSTRUCTED_END] && !s->region) {
+    if (
+      s->displaced_names &&
+      valid[RECONSTRUCTED_END] &&
+      !foreign_namesake(s, tag)
+    ) {
       unsigned id = formatting_id(tag);
       if (id && s->displaced[id]) {
         uint16_t bit = (uint16_t)(1u << id);
         if ((s->format_context >> 32) & bit)
           return valid[STRAY_END] && emit(lexer, STRAY_END);
-        if (
-          (s->format_context & bit) &&
-          !((s->format_context >> 16) & bit) &&
-          current.can_close
-        )
+        if (written_above_copy(s, id) && current.can_close)
           return begin_end(s, lexer, current.boundary, current.fallback, NULL);
         unsigned token = displaced_end_token(s, id);
         if (!valid[token]) return false;
@@ -3899,16 +4236,33 @@ static bool element_boundary(
       if (
         valid[NESTED_ELEMENT] &&
         (s->scope & FORMAT_BLOCK) &&
-        scoped_format(s->scope) == tag &&
+        formatting_id(tag) &&
         open_in_scope(s, tag)
       ) {
+        probe_adoption(s, tag, name->unfinished);
         probe_format_end(s->planning, tag);
-        if (format_forecast(s)) {
-          FormatEntry *e = forecast_entry(format_forecast(s), tag);
-          if (e) e->present = false;
+        FormatForecast *f = format_forecast(s);
+        FormatEntry *e = f ? forecast_entry(f, tag) : NULL;
+        uint64_t blocks = (end_scope(s, tag, false) - s->open[tag]) / 2;
+        pop_copies(s);
+        if (blocks >= ADOPTION_BLOCKS) {
+          s->open[tag] += 2 * ADOPTION_BLOCKS;
+          if (e) {
+            e->special_depth += ADOPTION_BLOCKS;
+            e->written = 0;
+            e->open = true;
+            if (e->block_count + ADOPTION_BLOCKS <= f->block_count) {
+              e->block_count += ADOPTION_BLOCKS;
+              e->owner = f->blocks[e->block_count - 1];
+              attach_format(f, e->owner, e->serial);
+            }
+          }
+        } else {
+          if (e) forecast_remove(f, e);
+          set_open(s, tag, true, FORMAT_ENDED);
+          if (name->unfinished) s->prefix_format = (uint8_t)formatting_id(tag);
         }
-        set_open(s, tag, true, FORMAT_ENDED);
-        return emit(lexer, NESTED_ELEMENT);
+        return emit(lexer, blocks ? NESTED_ELEMENT : RECONSTRUCTED_END);
       }
       if (
         tag == TAG_form &&
@@ -3918,28 +4272,27 @@ static bool element_boundary(
         s->form_pointer &&
         open_in_scope(s, TAG_form)
       ) {
-        if (s->scope & IMPLIED_MASK)
+        if ((s->scope & IMPLIED_MASK) && !current_is_copy(s))
           return begin_end(s, lexer, current.boundary, current.fallback, NULL);
         s->form_pointer = false;
         s->detached_form = true;
         return emit(lexer, NESTED_ELEMENT);
       }
     }
-    // Once the HTML rules select an ancestor, unwinding through foreign
-    // content must not redirect this token to a foreign namesake.
+    // Keep the HTML target when unwinding through foreign namesakes across an integration point.
     if (
       current.can_close &&
       tag != TAG_other &&
       s->foreign[tag] &&
       !foreign_namesake(s, tag) &&
+      !(end_barriers(tag, FOREIGN_SCOPE_BOUNDARY) &
+        (1u << tags[tag].end_scope)) &&
       html_end_in_scope(s, tag)
     )
       s->html_end = (uint8_t)(tag + 1);
   }
-  // The table rules insert these without the body rules' implied ends.
-  bool table_rule = opening &&
-    fostered(s) &&
-    (tag == TAG_form || (tag == TAG_input && tag_matches(lexer, HIDDEN_INPUT)));
+  bool hidden = opening && tag == TAG_input && tag_matches(lexer, HIDDEN_INPUT);
+  bool table_rule = opening && fostered(s) && (tag == TAG_form || hidden);
   if (
     current.can_close &&
     (!opening ||
@@ -3982,16 +4335,14 @@ static bool element_boundary(
   )
     return implied_element(s, lexer, TAG_colgroup, IMPLY_COLGROUP);
   if (valid[TABLE_ELEMENT] && !table_child(s, tag, valid))
-    return begin_element(s, lexer, name, TABLE_ELEMENT);
+    return begin_element(s, lexer, name, TABLE_ELEMENT, hidden);
   for (unsigned context = BEGIN_HTML; context <= BEGIN_TEMPLATE; context++)
-    if (valid[context]) return begin_element(s, lexer, name, context);
+    if (valid[context]) return begin_element(s, lexer, name, context, hidden);
   return false;
 }
 
 enum StartCompletion { REPROCESS_START = 8, OMIT_CURRENT_END = 16 };
 
-// Try an ordinary spelling and every longer predefined spelling through the
-// same insertion rules. The real lexer is at EOF, so none can consume input.
 static unsigned start_completions(
   const Scanner *s,
   TSLexer *lexer,
@@ -4020,7 +4371,6 @@ static unsigned start_completions(
       if (trial.label.fallback == FINISHED) repairs |= OMIT_CURRENT_END;
     } else {
       unsigned token = lexer->result_symbol;
-      // Content after the body puts an ignored start after TRAILING_START.
       if (
         token != IGNORED_START && token != KIND_VOID && token != TRAILING_START
       )
@@ -4117,7 +4467,6 @@ static bool tag_boundary(
       if (s->name_prefix == CAN_MATCH_END) marker = STRAY_PREFIX;
       break;
     case TRAILING_START:
-      // The ignored start that follows can no longer reach other rules.
       s->name_prefix = (uint8_t)(repairs & START_REPAIRS);
       break;
     case IGNORED_START:
@@ -4136,13 +4485,10 @@ static bool tag_boundary(
       break;
   }
   if (!marker || !valid[marker]) return true;
-  // Shift the outcome marker, then the selected tag token with its state intact.
   s->pending_token = (uint8_t)token;
   return emit(lexer, marker);
 }
 
-// Only a literal frameset start can extend html. The grammar and scanner
-// resolve its actual context, including lookalikes in comments or raw text.
 static bool possible_late_frameset(TSLexer *lexer) {
   spaces(lexer);
   int32_t first = lexer->lookahead;
@@ -4349,7 +4695,6 @@ static void read_saved_label(Label *label, const char *p, const char *end) {
   *label = value;
 }
 
-// The shared state ends with at most one record of the lexeme in progress.
 enum Phase {
   PHASE_WINDOW,
   PHASE_LABEL,
@@ -4357,6 +4702,8 @@ enum Phase {
   PHASE_NAME,
   PHASE_FORMAT_HINTS
 };
+enum { HINT_BATCH = 32, HINT_TEMPLATE = 64 };
+enum { DENSE_LAYOUT = 1, MARKER_SUFFIX = 2, CACHED_HINTS = 4 };
 enum StateFlag {
   FLAG_SCRIPT = 3,
   FLAG_IGNORE_SELECT = 4,
@@ -4384,12 +4731,45 @@ enum {
   MODE_PENDING_TOKEN = 128
 };
 
+static char *
+write_hint_batch(char *buffer, FormatHints hints, bool template_body) {
+  buffer = put_number(buffer, hints.count);
+  *buffer++ = (char)(hints.period | (template_body ? HINT_TEMPLATE : 0));
+  return put_number(buffer, hints.bits);
+}
+
+static bool read_hint_batch(
+  const char **buffer,
+  const char *end,
+  uint32_t remaining,
+  FormatHints *hints,
+  bool *template_body
+) {
+  uint64_t count, bits;
+  if (!get_number(buffer, end, remaining, &count) || *buffer == end)
+    return false;
+  unsigned flags = (uint8_t)*(*buffer)++;
+  unsigned period = flags & ~(unsigned)HINT_TEMPLATE;
+  if (
+    period > HINT_BATCH ||
+    (!period && count > HINT_BATCH) ||
+    !get_number(buffer, end, UINT64_MAX, &bits)
+  )
+    return false;
+  *hints = (FormatHints){
+    .count = (uint32_t)count,
+    .bits = bits,
+    .period = (uint8_t)period
+  };
+  if (template_body) *template_body = (flags & HINT_TEMPLATE) != 0;
+  return true;
+}
+
 static char *write_phase(const Scanner *s, char *buffer) {
   if (s->hint_remaining) {
     *buffer++ = PHASE_FORMAT_HINTS;
     buffer = put_number(buffer, s->hint_remaining);
-    *buffer++ = (char)(s->hint_count | (s->hint_template ? 64 : 0));
-    return put_number(buffer, s->hint_bits);
+    return write_hint_batch(buffer, s->hints, s->hint_template);
   }
   if (s->label.stage != IDLE) {
     buffer[0] = PHASE_LABEL;
@@ -4418,8 +4798,7 @@ static char *write_phase(const Scanner *s, char *buffer) {
   return buffer + 8 + bytes;
 }
 
-// A large attribute window or many distinct open tags can shorten the saved
-// cache. Keep only whole runs so the next child can resume from its parent.
+// Save only whole runs so the next child can resume from its parent.
 static unsigned complete_runs(const char *cache, unsigned available) {
   const char *p = cache, *end = cache + available, *last = cache;
   while (p < end) {
@@ -4485,6 +4864,7 @@ write_scanner_state(const Scanner *s, char *buffer, bool fixed_only) {
   *buffer++ = (char)s->start_name_issue;
   *buffer++ = (char)s->region;
   *buffer++ = (char)s->html_end;
+  *buffer++ = (char)s->prefix_format;
   *buffer++ = (char)(s->template_mode |
     (s->name_prefix << MODE_NAME_PREFIX_SHIFT) |
     (owners->prefix_match ? MODE_ARBITRARY_PREFIX : 0) |
@@ -4505,7 +4885,7 @@ write_scanner_state(const Scanner *s, char *buffer, bool fixed_only) {
     }
   }
   if (buffer - entries > DENSE_NAMES) {
-    *layout = 1;
+    *layout = DENSE_LAYOUT;
     buffer = entries;
     char *high = buffer;
     memset(high, 0, TAG_BYTES);
@@ -4524,8 +4904,12 @@ write_scanner_state(const Scanner *s, char *buffer, bool fixed_only) {
     buffer == entries &&
     !s->region &&
     !s->html_end &&
+    !s->prefix_format &&
     !s->displaced_names &&
+    !s->listed_formats &&
+    !s->marker_ends &&
     !s->unchecked_formats &&
+    !s->removal_child &&
     !s->hint_remaining &&
     !s->hint_skip &&
     !s->change_left &&
@@ -4555,7 +4939,13 @@ write_scanner_state(const Scanner *s, char *buffer, bool fixed_only) {
   }
   buffer =
     put_number(buffer, (uint64_t)s->hint_skip * 2 + (s->change_left != 0));
-  buffer = put_number(buffer, s->unchecked_formats);
+  buffer = put_number(
+    buffer,
+    s->removal_child ? 2 * (uint64_t)s->removal_child + 1
+                     : 2 * (uint64_t)s->unchecked_formats
+  );
+  memcpy(buffer, &s->listed_formats, 2);
+  buffer += 2;
   memcpy(buffer, &s->displaced_names, 2);
   buffer += 2;
   if (s->displaced_names) {
@@ -4564,7 +4954,7 @@ write_scanner_state(const Scanner *s, char *buffer, bool fixed_only) {
     buffer += 8;
     memcpy(buffer, &s->reconstructed, 2);
     buffer += 2;
-    for (unsigned i = 1; i < 15; i++)
+    for (unsigned i = 1; i < FORMAT_IDS; i++)
       if (s->displaced_names & (1u << i))
         buffer = put_number(buffer, s->displaced[i]);
   }
@@ -4591,6 +4981,12 @@ write_scanner_state(const Scanner *s, char *buffer, bool fixed_only) {
   unsigned change_size = left ? header_size + bytes + 2 : 0;
   if (change_size > available) return 0;
   available -= change_size;
+  bool keep_ends = s->marker_ends && available >= 4;
+  if (keep_ends) available -= 4;
+  unsigned hints = s->hint_size - s->hint_offset;
+  if (available <= 2) hints = 0;
+  else if (hints > available - 2) hints = available - 2;
+  if (hints) available -= hints + 2;
   const char *cache = s->owner_cache + owners->offset;
   unsigned size = owners->size - owners->offset;
   if (size > available) size = complete_runs(cache, available);
@@ -4603,6 +4999,21 @@ write_scanner_state(const Scanner *s, char *buffer, bool fixed_only) {
     buffer += bytes;
     uint16_t length = (uint16_t)change_size;
     memcpy(buffer, &length, 2);
+    buffer += 2;
+  }
+  if (hints) {
+    *layout |= CACHED_HINTS;
+    memcpy(buffer, s->hint_cache + s->hint_offset, hints);
+    buffer += hints;
+    uint16_t n = (uint16_t)hints;
+    memcpy(buffer, &n, 2);
+    buffer += 2;
+  }
+  if (keep_ends) {
+    *layout |= MARKER_SUFFIX;
+    memcpy(buffer, &s->marker_ends, 2);
+    buffer += 2;
+    memcpy(buffer, &s->starts_after_clear, 2);
     buffer += 2;
   }
   return (unsigned)(buffer - start);
@@ -4674,7 +5085,7 @@ void tree_sitter_html_external_scanner_deserialize(
   Scanner *s = payload;
   if (!s) return;
   memset(s, 0, offsetof(Scanner, owner_cache));
-  if (size < 11 + TAG_BYTES || size > TREE_SITTER_SERIALIZATION_BUFFER_SIZE)
+  if (size < 12 + TAG_BYTES || size > TREE_SITTER_SERIALIZATION_BUFFER_SIZE)
     return;
   const char *end = buffer + size;
   memcpy(&s->scope, buffer, sizeof(s->scope));
@@ -4702,6 +5113,8 @@ void tree_sitter_html_external_scanner_deserialize(
   s->plaintext = (flags & FLAG_PLAINTEXT) != 0;
   s->region = (uint8_t)*buffer++;
   s->html_end = (uint8_t)*buffer++;
+  s->prefix_format = (uint8_t)*buffer++;
+  if (s->prefix_format >= FORMAT_IDS) return;
   unsigned modes = (uint8_t)*buffer++;
   s->template_mode = (uint8_t)(modes & MODE_TEMPLATE_MASK);
   s->name_prefix =
@@ -4713,10 +5126,28 @@ void tree_sitter_html_external_scanner_deserialize(
     s->pending_token = (uint8_t)token;
   }
   unsigned layout = (uint8_t)*buffer++;
+  if (layout & MARKER_SUFFIX) {
+    if (end - buffer < TAG_BYTES + 4) return;
+    end -= 4;
+    memcpy(&s->marker_ends, end, 2);
+    memcpy(&s->starts_after_clear, end + 2, 2);
+    layout &= ~(unsigned)MARKER_SUFFIX;
+  }
+  if (layout & CACHED_HINTS) {
+    if (end - buffer < TAG_BYTES + 2) return;
+    end -= 2;
+    uint16_t n;
+    memcpy(&n, end, 2);
+    if (end - buffer < TAG_BYTES + n) return;
+    end -= n;
+    memcpy(s->hint_cache, end, n);
+    s->hint_size = n;
+    layout &= ~(unsigned)CACHED_HINTS;
+  }
   const uint8_t *present = (const uint8_t *)buffer;
   buffer += TAG_BYTES;
   if (layout) {
-    if (layout != 1 || end - buffer < DENSE_NAMES) return;
+    if (layout != DENSE_LAYOUT || end - buffer < DENSE_NAMES) return;
     const uint8_t *high = (const uint8_t *)buffer;
     buffer += TAG_BYTES;
     for (unsigned i = 0; i < TAG_other; i++) {
@@ -4726,7 +5157,7 @@ void tree_sitter_html_external_scanner_deserialize(
       memcpy(&low, buffer, 4);
       buffer += 4;
       uint64_t stamp = low | ((uint64_t)((high[i / 8] >> (i % 8)) & 1u) << 32);
-      if (stamp * 2 > FORMAT_ENDED) return;
+      if (stamp * 2 > FORMAT_ENDED && !formatting_id((enum Tag)i)) return;
       set_open(s, (enum Tag)i, true, stamp * 2);
     }
   } else
@@ -4738,7 +5169,7 @@ void tree_sitter_html_external_scanner_deserialize(
         uint64_t value;
         if (
           tag >= TAG_other ||
-          !get_number(&buffer, end, FORMAT_ENDED + 1, &value)
+          !get_number(&buffer, end, 2 * FORMAT_ENDED - 3, &value)
         )
           return;
         if (value & 1) {
@@ -4831,7 +5262,7 @@ void tree_sitter_html_external_scanner_deserialize(
       memcpy(&s->change_order.names, data, 8);
       if (!s->change_order.names) return;
       for (uint64_t names = s->change_order.names; names; names >>= 4)
-        if (!(names & 15) || (names & 15) == 15) {
+        if (!(names & 15) || (names & 15) >= FORMAT_IDS) {
           s->change_order = (FormatOrder){0};
           return;
         }
@@ -4848,9 +5279,12 @@ void tree_sitter_html_external_scanner_deserialize(
     s->change_index = (uint16_t)index;
     memcpy(s->change_pattern, data, (size_t)(limit - data));
   }
-  if (!get_number(&buffer, end, UINT32_MAX, &depth)) return;
-  s->unchecked_formats = (uint32_t)depth;
-  if (end - buffer < 2) return;
+  if (!get_number(&buffer, end, 2 * (uint64_t)UINT32_MAX + 1, &depth)) return;
+  if (depth & 1) s->removal_child = (uint32_t)(depth / 2);
+  else s->unchecked_formats = (uint32_t)(depth / 2);
+  if (end - buffer < 4) return;
+  memcpy(&s->listed_formats, buffer, 2);
+  buffer += 2;
   memcpy(&s->displaced_names, buffer, 2);
   buffer += 2;
   if (s->displaced_names) {
@@ -4863,7 +5297,7 @@ void tree_sitter_html_external_scanner_deserialize(
     buffer += 8;
     memcpy(&s->reconstructed, buffer, 2);
     buffer += 2;
-    for (unsigned i = 1; i < 15; i++)
+    for (unsigned i = 1; i < FORMAT_IDS; i++)
       if (s->displaced_names & (1u << i)) {
         if (!get_number(&buffer, end, UINT32_MAX, &depth)) return;
         s->displaced[i] = (uint32_t)depth;
@@ -4926,21 +5360,19 @@ void tree_sitter_html_external_scanner_deserialize(
       }
       return;
     case PHASE_FORMAT_HINTS: {
-      uint64_t remaining, bits;
-      if (!get_number(&buffer, end, UINT32_MAX, &remaining) || buffer == end)
-        return;
-      unsigned flags = (uint8_t)*buffer++;
-      unsigned count = flags & ~64u;
+      uint64_t remaining;
       if (
-        count > 32 ||
-        count > remaining ||
-        !get_number(&buffer, end, UINT64_MAX, &bits)
+        !get_number(&buffer, end, UINT32_MAX, &remaining) ||
+        !read_hint_batch(
+          &buffer,
+          end,
+          (uint32_t)remaining,
+          &s->hints,
+          &s->hint_template
+        )
       )
         return;
-      s->hint_template = (flags & 64) != 0;
-      s->hint_count = (uint8_t)count;
       s->hint_remaining = (uint32_t)remaining;
-      s->hint_bits = bits;
       return;
     }
     case PHASE_WINDOW:
@@ -4970,13 +5402,29 @@ static bool scan_token(Scanner *s, TSLexer *lexer, const bool *valid) {
       s->hint_template = false;
       return emit(lexer, FORMAT_READY);
     }
-    if (!s->hint_count && !load_format_hints(s, lexer)) return false;
-    if (!s->hint_count) return false;
-    unsigned token = HINT_ACCEPTED + (unsigned)(s->hint_bits & 3);
-    s->hint_bits >>= 2;
+    if (!s->hints.count && s->hint_offset < s->hint_size) {
+      const char *p = s->hint_cache + s->hint_offset;
+      if (
+        read_hint_batch(
+          &p,
+          s->hint_cache + s->hint_size,
+          s->hint_remaining,
+          &s->hints,
+          NULL
+        )
+      )
+        s->hint_offset = (uint16_t)(p - s->hint_cache);
+      else s->hint_offset = s->hint_size;
+    }
+    if (!s->hints.count && !load_format_hints(s, lexer)) return false;
+    if (!s->hints.count) return false;
+    unsigned code = (unsigned)(s->hints.bits & 3);
+    s->hints.bits >>= 2;
+    if (s->hints.period)
+      s->hints.bits |= (uint64_t)code << (2 * (s->hints.period - 1));
     s->hint_remaining--;
-    s->hint_count--;
-    return emit(lexer, token);
+    if (!--s->hints.count) s->hints = (FormatHints){0};
+    return emit(lexer, HINT_ACCEPTED + code);
   }
 
   if (
@@ -5001,7 +5449,11 @@ static bool scan_token(Scanner *s, TSLexer *lexer, const bool *valid) {
     !(s->scope & FORMAT_BLOCK)
   ) {
     enum Tag tag = scoped_format(s->scope);
-    if (tag != TAG_other && s->open[tag] == FORMAT_ENDED)
+    if (
+      tag != TAG_other &&
+      !(s->scope & FORMAT_INLINE) &&
+      s->open[tag] >= FORMAT_ENDED
+    )
       return begin_end(
         s,
         lexer,
@@ -5010,7 +5462,37 @@ static bool scan_token(Scanner *s, TSLexer *lexer, const bool *valid) {
         NULL
       );
   }
-  if (!s->open[TAG_a] && valid[ANCHOR_BOUNDARY] && !s->label.stage)
+  if (!s->label.stage && valid[BOUNDARY] && (s->scope & FORMAT_INLINE)) {
+    unsigned ended = ended_formats(s);
+    unsigned before = (s->scope & FORMAT_MASK) >> FORMAT_SHIFT;
+    if (ended > before)
+      return begin_end(
+        s,
+        lexer,
+        BOUNDARY,
+        s->prefix_format && ended == before + 1 ? UNFINISHED_ELEMENT
+                                                : MISSING_END,
+        NULL
+      );
+  }
+  if (
+    s->removal_child == UINT32_MAX &&
+    !s->label.stage &&
+    (valid[BOUNDARY] || valid[ANCHOR_BOUNDARY])
+  )
+    return begin_end(
+      s,
+      lexer,
+      valid[ANCHOR_BOUNDARY] ? ANCHOR_BOUNDARY : BOUNDARY,
+      MISSING_END,
+      NULL
+    );
+  if (
+    !s->open[TAG_a] &&
+    !s->removal_child &&
+    valid[ANCHOR_BOUNDARY] &&
+    !s->label.stage
+  )
     return begin_end(s, lexer, ANCHOR_BOUNDARY, MISSING_END, NULL);
   if (s->detached_form && valid[FORM_BOUNDARY] && !s->label.stage)
     return begin_end(s, lexer, FORM_BOUNDARY, FINISHED, NULL);
@@ -5099,8 +5581,6 @@ static bool scan_token(Scanner *s, TSLexer *lexer, const bool *valid) {
       valid[DOCTYPE_EXTENSION] ? DOCTYPE_EXTENSION : SECOND_ID
     );
   }
-  // Any source after a public identifier begins a system identifier, quoted or
-  // not.
   if (valid[SECOND_ID] && !tag_close(lexer)) return emit(lexer, SECOND_ID);
   if (valid[SYSTEM_VALUE] && is_quote(lexer->lookahead)) {
     int32_t quote = lexer->lookahead;
@@ -5140,7 +5620,6 @@ static bool scan_token(Scanner *s, TSLexer *lexer, const bool *valid) {
     return scan_comment(s, lexer, valid[COMMENT_BEGIN]);
   if (valid[PI_RESUME] || (valid[PI_BEGIN] && !space(lexer->lookahead)))
     return scan_pi(s, lexer, valid[PI_RESUME] ? PI_RESUME : PI_BEGIN);
-  // An unquoted attribute value keeps a solidus after any of its parts.
   if (
     (valid[LOOSE_SOLIDUS] ||
       valid[SLASH_INVALID] ||
@@ -5194,7 +5673,8 @@ static bool scan_token(Scanner *s, TSLexer *lexer, const bool *valid) {
                                             : LITERAL_AMP;
     if (!valid[token]) return false;
     s->frameset_disallowed = true;
-    if (!s->region && valid[DATA_REFERENCE]) reconstruct_formats(s);
+    if (valid[DATA_REFERENCE] && in_body_characters(s, valid))
+      reconstruct_formats(s);
     return emit(lexer, token);
   }
   if (lexer->eof(lexer)) {
@@ -5224,8 +5704,8 @@ static bool scan_token(Scanner *s, TSLexer *lexer, const bool *valid) {
     if (
       problem != NULL_SOURCE &&
       problem != DECODE_ERROR &&
-      !s->region &&
       body_characters(s, valid) &&
+      in_body_characters(s, valid) &&
       !valid[TABLE_RUN_END]
     )
       reconstruct_formats(s);
@@ -5287,7 +5767,11 @@ static bool scan_token(Scanner *s, TSLexer *lexer, const bool *valid) {
   }
   for (unsigned token = DATA_TEXT; token <= BARE_TEXT; token++)
     if (valid[token] && text_character(lexer, token)) {
-      if (token == DATA_TEXT && !s->region && !valid[TABLE_RUN_END])
+      if (
+        token == DATA_TEXT &&
+        in_body_characters(s, valid) &&
+        !valid[TABLE_RUN_END]
+      )
         reconstruct_formats(s);
       return text_run(s, lexer, token);
     }
@@ -5306,7 +5790,16 @@ static bool scan_token(Scanner *s, TSLexer *lexer, const bool *valid) {
       (lexer->result_symbol == BEGIN_HTML ||
         lexer->result_symbol == BEGIN_TEMPLATE)
     ) {
-      if (may_cross_formats(lexer, (enum Tag)(trial.label.frame & 255))) {
+      if (
+        scan_format_suffix(
+          &trial,
+          lexer,
+          (enum Tag)(trial.label.frame & 255),
+          true
+        )
+      ) {
+        s->marker_ends = trial.marker_ends;
+        s->starts_after_clear = trial.starts_after_clear;
         s->hint_template = lexer->result_symbol == BEGIN_TEMPLATE;
         s->hint_remaining = UINT32_MAX;
         return emit(lexer, FORMAT_PLAN);
@@ -5319,8 +5812,7 @@ static bool scan_token(Scanner *s, TSLexer *lexer, const bool *valid) {
   return scan_structure(s, lexer, valid);
 }
 
-// The runtime records only the first byte of the final lookahead character,
-// though a scan can depend on its decoding. Read past it without taking it.
+// Read past the lookahead character so edits to any byte invalidate reuse.
 bool tree_sitter_html_external_scanner_scan(
   void *payload,
   TSLexer *lexer,
@@ -5334,8 +5826,6 @@ bool tree_sitter_html_external_scanner_scan(
   return found;
 }
 
-// Keep a rewindable view of just the source inspected by this invocation.
-// The real lexer retains the lookahead dependency for incremental parsing.
 typedef struct {
   TSLexer lexer;
   TSLexer *source;
@@ -5379,6 +5869,24 @@ static void lookahead_advance(TSLexer *lexer, bool skip) {
 static void lookahead_end(TSLexer *lexer) {
   Lookahead *in = (Lookahead *)lexer;
   in->end = in->pos;
+}
+
+static Lookahead lookahead_input(TSLexer *lexer) {
+  return (
+    Lookahead
+  ){.source = lexer,
+    .lexer = {
+      .advance = lookahead_advance,
+      .mark_end = lookahead_end,
+      .eof = lookahead_eof
+    }};
+}
+
+static void free_owner_scan(OwnerScan *plan) {
+  while (plan->depth) ts_free(plan->open[--plan->depth].name);
+  ts_free(plan->heads);
+  ts_free(plan->open);
+  ts_free(plan->ends);
 }
 
 extern const TSLanguage *tree_sitter_html(void);
@@ -5455,15 +5963,26 @@ static bool trace_done(const Scanner *s) {
   if (plan->forecast) {
     const FormatForecast *f = plan->forecast;
     if (!f->depth || f->finished) return true;
-    if (!f->nested_change || s->displaced_names) return false;
-    // A written namesake or a marker can temporarily hide displaced entries.
-    // Once none survive, the next formatting sequence gets its own forecast.
+    if (f->depth == 1 && f->end_count && !f->count && !s->displaced_names)
+      return true;
+    if (!f->nested_change || f->shadow_depth || s->displaced_names)
+      return false;
+    // A namesake or marker can hide displaced entries without ending the forecast.
     for (size_t i = 0; i < f->count; i++)
-      if (f->entries[i].present && !f->entries[i].written) return false;
+      if (!f->entries[i].written) return false;
     return true;
   }
-  return plan->probe ? !plan->probe->depth || plan->probe->equal == 3
-                     : !plan->depth;
+  const FormattingProbe *p = plan->probe;
+  if (!p) return !plan->depth;
+  bool shielded = p->markers &&
+    s->marker_ends &&
+    !(s->starts_after_clear & (1u << formatting_id(p->tag))) &&
+    !(s->marker_ends & p->ancestors);
+  return !p->depth ||
+    p->consumed ||
+    p->removal_child ||
+    p->equal == NOAHS_ARK ||
+    shielded;
 }
 
 static bool trace_element(Scanner *s, Lookahead *in) {
@@ -5488,7 +6007,6 @@ static bool trace_element(Scanner *s, Lookahead *in) {
     const TSParseActionEntry *entry =
       lang->parse_actions + transition(lang, state, token);
     if (!entry->entry.count) break;
-    // Within an element, multiple actions are equivalent groupings of repeat.
     const TSParseAction *action = &entry[1].action;
     shifted = action->type == TSParseActionTypeShift;
     if (shifted) state = action->shift.state;
@@ -5505,8 +6023,6 @@ static bool trace_element(Scanner *s, Lookahead *in) {
   return !in->failed && !s->planning->failed && trace_done(s);
 }
 
-// A phase can have a different outcome for each input name or adjacent run.
-// Only use a table if it agrees with the complete forecast.
 static bool cache_context_cycle(Scanner *s, const FormatForecast *f) {
   size_t count = f->last_change;
   for (unsigned key = CHANGE_NAME; key <= CHANGE_FOLLOWING; key++) {
@@ -5598,8 +6114,6 @@ static void measure_choices(
   }
 }
 
-// The full trace gives possible results for each phase and input context.
-// Project those sets onto a table that fits, and store exact ranks separately.
 static bool select_format_choices(
   FormatChoices *best,
   const FormatDecision *changes,
@@ -5651,7 +6165,6 @@ static bool select_format_choices(
           measure_choices(best, projected, width, selected, false, false);
         measure_choices(best, projected, width, selected, true, repeating);
       }
-      // Visit only subsets of the feature bits that vary in this trace.
       selected = (selected - varying) & varying;
     } while (selected);
   }
@@ -5730,7 +6243,9 @@ static bool cache_format_changes(Scanner *s, FormatForecast *f) {
       ranks[pos / 8] |= (uint8_t)(((rank >> bit) & 1) << (pos % 8));
   }
   s->change_key = CHANGE_CHOICES;
-  s->change_contexts = contexts;
+  // Absolute results cover every retained decision, including those that
+  // agreed with the ordinary scanner during the forecast.
+  s->change_contexts = choices.relative ? contexts : relevant;
   s->change_left = (uint32_t)used;
   s->change_width = (uint8_t)choices.width;
   s->change_features = (uint16_t)choices.features;
@@ -5739,17 +6254,48 @@ static bool cache_format_changes(Scanner *s, FormatForecast *f) {
   return true;
 }
 
-static bool load_format_hints(Scanner *s, TSLexer *lexer) {
-  // Start the LR trace inside an ordinary element, with the actual enclosing
-  // scope. The synthetic opening has no effect on the inherited scanner state.
-  Lookahead in = {
-    .source = lexer,
-    .lexer = {
-      .advance = lookahead_advance,
-      .mark_end = lookahead_end,
-      .eof = lookahead_eof
+// Read hints in reverse source order to match the grammar stack.
+static FormatHints format_hint_batch(const unsigned char *ends, uint32_t n) {
+  FormatHints hints = {0};
+  unsigned width = n < HINT_BATCH ? n : HINT_BATCH;
+  uint32_t count = width;
+  if (count < n) {
+    unsigned period = 1;
+    for (; period < width; period++) {
+      unsigned i = period;
+      while (i < width && ends[n - 1 - i] == ends[n - 1 - i + period]) i++;
+      if (i == width) break;
     }
-  };
+    while (count < n && ends[n - 1 - count] == ends[n - 1 - count + period])
+      count++;
+    if (count > width) {
+      width = period;
+      hints.period = (uint8_t)period;
+    }
+  }
+  hints.count = count;
+  for (uint32_t i = n - width; i < n; i++)
+    hints.bits = (hints.bits << 2) | ends[i];
+  return hints;
+}
+
+static void cache_format_hints(Scanner *s, const unsigned char *ends) {
+  s->hints = format_hint_batch(ends, s->hint_remaining);
+  s->hint_offset = s->hint_size = 0;
+  for (uint32_t n = s->hint_remaining - s->hints.count; n;) {
+    FormatHints hints = format_hint_batch(ends, n);
+    char record[5 + 1 + 10];
+    size_t bytes = (size_t)(write_hint_batch(record, hints, false) - record);
+    if (bytes > sizeof(s->hint_cache) - s->hint_size) break;
+    memcpy(s->hint_cache + s->hint_size, record, bytes);
+    s->hint_size += (uint16_t)bytes;
+    n -= hints.count;
+  }
+}
+
+static bool load_format_hints(Scanner *s, TSLexer *lexer) {
+  // Start the trace with a synthetic opening that preserves the inherited scanner state.
+  Lookahead in = lookahead_input(lexer);
   const char prefix[] = "<div>";
   in.text = ts_malloc(sizeof(prefix) * sizeof(*in.text));
   if (!in.text) return false;
@@ -5765,33 +6311,29 @@ static bool load_format_hints(Scanner *s, TSLexer *lexer) {
     .kind = s->hint_template ? KIND_TEMPLATE : KIND_NORMAL
   };
   seek(&in, 0);
-  bool complete = trace_element(&scan, &in);
+  trace_element(&scan, &in);
   bool ok = !plan.failed && !in.failed;
   if (ok) {
-    if (complete && !f.nested_change && !f.needed && !f.ambiguous)
+    if (
+      !f.depth && !f.nested_change && !f.needed && (!f.ordinal || !f.ambiguous)
+    )
       s->hint_skip = 1;
     if (!s->hint_remaining && !s->change_left) ok = cache_format_changes(s, &f);
     if (!s->hint_remaining) s->hint_remaining = (uint32_t)f.needed;
     if (s->hint_remaining > f.end_count) ok = false;
-    else {
-      size_t first = s->hint_remaining > 32 ? s->hint_remaining - 32 : 0;
-      s->hint_bits = 0;
-      for (size_t i = first; i < s->hint_remaining; i++)
-        s->hint_bits = (s->hint_bits << 2) | f.ends[i];
-      s->hint_count = (uint8_t)(s->hint_remaining - first);
-    }
+    else cache_format_hints(s, f.ends);
   }
-  while (plan.depth) ts_free(plan.open[--plan.depth].name);
+  free_owner_scan(&plan);
   for (size_t i = 0; i < f.count; i++) {
     ts_free(f.entries[i].attrs.names);
     ts_free(f.entries[i].attrs.text);
   }
+  ts_free(f.blocks);
+  ts_free(f.frames);
+  ts_free(f.heads);
   ts_free(f.entries);
   ts_free(f.ends);
   ts_free(f.changes);
-  ts_free(plan.heads);
-  ts_free(plan.open);
-  ts_free(plan.ends);
   ts_free(in.text);
   return ok;
 }
@@ -5819,19 +6361,17 @@ static void cache_ends(Scanner *s, const uint32_t *ends, size_t count) {
   }
 }
 
-// Compare the original token's attributes while its source is still
-// available. Only the eviction bit belongs on the written element's frame.
+// Compare attributes while the original source is available. Save only the eviction bit.
 static bool plan_format(Scanner *s, TSLexer *lexer) {
-  Lookahead input = {
-    .source = lexer,
-    .lexer = {
-      .advance = lookahead_advance,
-      .mark_end = lookahead_end,
-      .eof = lookahead_eof
-    }
-  };
+  Lookahead input = lookahead_input(lexer);
   FormattingProbe probe = {.tag = (enum Tag)(s->label.frame & 255), .depth = 1};
+  for (unsigned id = 1; id < FORMAT_IDS; id++)
+    if (
+      formatting_tags[id] != probe.tag && open_in_scope(s, formatting_tags[id])
+    )
+      probe.ancestors |= (uint16_t)(1u << id);
   OwnerScan plan = {.probe = &probe, .inherited = s->owners.owner};
+  probe.special_depth = s->end_depth[END_SPECIAL];
   Scanner scan = *s;
   scan.planning = &plan;
   scan.label.prepare_owner = false;
@@ -5845,14 +6385,22 @@ static bool plan_format(Scanner *s, TSLexer *lexer) {
   if (ok) {
     bool complete = trace_element(&scan, &input);
     ok = !input.failed && !plan.failed;
-    if (probe.equal == 3) s->label.frame |= UINT64_C(1) << FRAME_BITS;
-    else if (complete && no_evictions(&probe))
+    if (probe.equal == NOAHS_ARK || probe.removal_child) {
+      s->removal_child = (uint32_t)probe.removal_child;
+      s->label.frame |= UINT64_C(1) << FRAME_BITS;
+      s->listed_formats &= (uint16_t)~(1u << formatting_id(probe.tag));
+      set_open(
+        s,
+        probe.tag,
+        true,
+        probe.removal_child ? 0 : end_scope(s, probe.tag, false)
+      );
+    } else if (
+      complete && !probe.depth && !probe.adoption && no_evictions(&probe)
+    )
       s->unchecked_formats = (uint32_t)probe.key_count;
   }
-  while (plan.depth) ts_free(plan.open[--plan.depth].name);
-  ts_free(plan.heads);
-  ts_free(plan.open);
-  ts_free(plan.ends);
+  free_owner_scan(&plan);
   ts_free(probe.keys);
   ts_free(probe.entries);
   ts_free(probe.attributes.names);
@@ -5862,14 +6410,7 @@ static bool plan_format(Scanner *s, TSLexer *lexer) {
 }
 
 static bool plan_owners(Scanner *s, TSLexer *lexer) {
-  Lookahead input = {
-    .source = lexer,
-    .lexer = {
-      .advance = lookahead_advance,
-      .mark_end = lookahead_end,
-      .eof = lookahead_eof
-    }
-  };
+  Lookahead input = lookahead_input(lexer);
   OwnerScan plan = {.inherited = s->owners.owner};
   Scanner scan = *s;
   scan.planning = &plan;
@@ -5896,10 +6437,7 @@ static bool plan_owners(Scanner *s, TSLexer *lexer) {
     if (lexer->log)
       lexer->log(lexer, "planned %u arbitrary openings", (unsigned)plan.count);
   }
-  while (plan.depth) ts_free(plan.open[--plan.depth].name);
-  ts_free(plan.heads);
-  ts_free(plan.open);
-  ts_free(plan.ends);
+  free_owner_scan(&plan);
   ts_free(input.text);
   return ok;
 }
