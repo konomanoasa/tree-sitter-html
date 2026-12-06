@@ -214,7 +214,6 @@ const problems = {
   ...numericProblems,
 };
 
-// An issue nests syntax_issue, its outcome and its reason over one range.
 function issue($, name) {
   return field("issue", alias($[`_${name}_issue`], $.syntax_issue));
 }
@@ -319,7 +318,6 @@ function sourceProblems($) {
   return [issue($, "decode_error"), ...characterProblems($)];
 }
 
-// Characters that the table and frameset rules ignore one at a time.
 function misplacedCharacters($, reference, amp) {
   return choice(
     alias(reference, $.character_reference),
@@ -337,7 +335,6 @@ function sectionItems($, extra = [], extraIssues = []) {
   return trailingItems($, extra, [issue($, "stray"), ...extraIssues]);
 }
 
-// Items that the after body and after frameset rules keep in their mode.
 function trailingItems($, extra = [], extraIssues = []) {
   return repeat(
     choice(
@@ -578,7 +575,6 @@ function element($, begin) {
 export default grammar({
   name: "html",
   extras: () => [],
-  // A later replacement frameset determines whether html extends past its end tag.
   conflicts: ($) => [[$._element_end, $._body_section]],
   externals: ($) => [
     $._error_sentinel,
@@ -786,8 +782,7 @@ export default grammar({
     late_head_element: ($) => element($, $._after_head_element),
     _trailing: ($) =>
       choice(seq($._body_tail, optional($._resumed_body)), $._frameset_tail),
-    // Resumed content follows the tail rather than ending it, so that after a
-    // reused tail the scanner still sees whether body content has resumed.
+    // Keep resumed content outside the tail so reusing the tail preserves resumption.
     _body_tail: ($) => seq($._after_body, trailingItems($)),
     _late_frameset_tail: ($) =>
       seq(

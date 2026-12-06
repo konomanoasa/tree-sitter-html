@@ -122,13 +122,27 @@ static void round_trip(const Scanner *input) {
   assert(memcmp(restored.foreign, input->foreign, sizeof(input->foreign)) == 0);
   assert(memcmp(restored.present, input->present, sizeof(input->present)) == 0);
   assert(
-    restored.region == input->region && restored.html_end == input->html_end
+    restored.region == input->region &&
+    restored.html_end == input->html_end &&
+    restored.prefix_format == input->prefix_format
   );
   assert(
     restored.format_order == input->format_order &&
     restored.format_context == input->format_context
   );
   assert(restored.unchecked_formats == input->unchecked_formats);
+  assert(restored.listed_formats == input->listed_formats);
+  assert(restored.removal_child == input->removal_child);
+  if (restored.marker_ends) {
+    assert(restored.marker_ends == input->marker_ends);
+    assert(restored.starts_after_clear == input->starts_after_clear);
+  }
+  assert(restored.hint_size <= input->hint_size - input->hint_offset);
+  assert(!memcmp(
+    restored.hint_cache,
+    input->hint_cache + input->hint_offset,
+    restored.hint_size
+  ));
   assert(
     restored.hint_skip == input->hint_skip &&
     restored.change_left == input->change_left &&
@@ -137,7 +151,7 @@ static void round_trip(const Scanner *input) {
     restored.change_key == input->change_key &&
     restored.change_width == input->change_width &&
     restored.change_phase == input->change_phase &&
-    restored.change_contexts == input->change_contexts &&
+    restored.change_names == input->change_names &&
     restored.change_features == input->change_features &&
     restored.change_rebuilt == input->change_rebuilt &&
     restored.change_cycle == input->change_cycle &&
@@ -150,9 +164,10 @@ static void round_trip(const Scanner *input) {
     restored.change_index == input->change_index &&
     restored.change_skip == input->change_skip &&
     restored.hint_remaining == input->hint_remaining &&
-    restored.hint_count == input->hint_count &&
+    restored.hints.count == input->hints.count &&
+    restored.hints.period == input->hints.period &&
     restored.hint_template == input->hint_template &&
-    restored.hint_bits == input->hint_bits
+    restored.hints.bits == input->hints.bits
   );
   assert(
     restored.displaced_names == input->displaced_names &&
@@ -284,18 +299,24 @@ static void serialized_state_fits_in_every_lexical_phase(void) {
     set_open(&s, (enum Tag)i, false, i + 1);
   }
   s.open[TAG_b] = FORMAT_ENDED;
+  s.prefix_format = (uint8_t)formatting_id(TAG_b);
   s.region = new_foreign_region(&s);
   assert(s.region == TAG_COUNT);
   s.html_end = TAG_template + 1;
   round_trip(&s);
   s.hint_remaining = UINT32_MAX - 1;
-  s.hint_count = 32;
+  s.hints.count = UINT32_MAX - 9;
+  s.hints.period = HINT_BATCH;
+  s.hint_size = sizeof(s.hint_cache);
+  s.marker_ends = UINT16_MAX;
+  s.starts_after_clear = UINT16_MAX - 1;
   s.hint_template = true;
-  s.hint_bits = UINT64_MAX;
+  s.hints.bits = UINT64_MAX;
   round_trip(&s);
-  s.hint_remaining = s.hint_count = 0;
+  s.hint_remaining = s.hints.count = 0;
+  s.hint_size = 0;
   s.hint_template = false;
-  s.hint_bits = 0;
+  s.hints = (FormatHints){0};
   s.label = (Label){
     .frame = UINT64_MAX,
     .form_word = FORM_WORDS,
@@ -334,7 +355,7 @@ static void serialized_state_fits_in_every_lexical_phase(void) {
   s.change_period = s.change_cycle =
     (uint16_t)(8 * (sizeof(s.change_pattern) - choice_table_bytes(&s)));
   s.change_index = s.change_cycle - 1;
-  s.change_contexts = UINT64_MAX;
+  s.change_names = UINT16_MAX;
   s.change_rebuilt = true;
   memset(s.change_pattern, 0x88, sizeof(s.change_pattern));
   memset(s.change_pattern, 0x44, choice_table_bytes(&s) / 2);
@@ -367,14 +388,111 @@ static void failed_growth_keeps_the_existing_allocation(void) {
 
 #endif
 
+static void keep_position(TSLexer *lexer) {
+  (void)lexer;
+}
+
+static void marker_suffix_checks_require_a_possible_formatting_end(void) {
+  Scanner s = {0};
+  Input input = {
+    .p = "<b><b></object><i>",
+    .lexer = {.lookahead = '<', .advance = input_advance, .eof = input_eof}
+  };
+  assert(!scan_format_suffix(&s, &input.lexer, TAG_object, true));
+  assert(s.marker_ends == 1);
+  assert(s.starts_after_clear == 1u << formatting_id(TAG_i));
+
+  s = (Scanner){0};
+  const char *suffix = "<b><b></object><i></b>";
+  input.p = suffix;
+  input.lexer.lookahead = '<';
+  assert(scan_format_suffix(&s, &input.lexer, TAG_object, true));
+  assert(input_eof(&input.lexer));
+  assert(s.marker_ends == (1u | (1u << formatting_id(TAG_b))));
+  input.p = suffix;
+  input.lexer.lookahead = '<';
+  assert(scan_format_suffix(&s, &input.lexer, TAG_object, true));
+  assert(input.p <= suffix + sizeof("<b>") - 1);
+}
+
+static void
+saved_format_hints_emit_mixed_and_repeating_ends_without_rereading(void) {
+  enum { MIXED = HINT_BATCH + 3, REPEATED = 8 * HINT_BATCH + 1 };
+  unsigned char ends[MIXED + REPEATED];
+  const unsigned char cycle[] = {2, 1, 3};
+  for (unsigned i = 0; i < MIXED; i++)
+    ends[i] = (unsigned char)((i / 5 + i % 3) % 4);
+  for (unsigned i = 0; i < REPEATED; i++)
+    ends[MIXED + i] = cycle[i % sizeof(cycle)];
+  Scanner s =
+    {.hint_remaining = sizeof(ends), .marker_ends = 5, .starts_after_clear = 2};
+  cache_format_hints(&s, ends);
+  assert(
+    s.hints.count >= REPEATED && s.hints.period == sizeof(cycle) && s.hint_size
+  );
+  bool valid[TOKEN_COUNT] = {[FORMAT_READY] = true};
+  Input input = {
+    .p = "",
+    .lexer =
+      {.eof = input_eof, .advance = input_advance, .mark_end = keep_position}
+  };
+  for (size_t i = sizeof(ends); i; i--) {
+    char buffer[TREE_SITTER_SERIALIZATION_BUFFER_SIZE];
+    unsigned size = tree_sitter_html_external_scanner_serialize(&s, buffer);
+    tree_sitter_html_external_scanner_deserialize(&s, buffer, size);
+    assert(s.marker_ends == 5 && s.starts_after_clear == 2);
+    assert(scan_token(&s, &input.lexer, valid));
+    assert(input.lexer.result_symbol == HINT_ACCEPTED + ends[i - 1]);
+  }
+  assert(
+    scan_token(&s, &input.lexer, valid) &&
+    input.lexer.result_symbol == FORMAT_READY
+  );
+}
+
+static void absolute_format_results_survive_a_changed_displaced_context(void) {
+  enum { GROUPS = 1400 };
+  unsigned i = formatting_id(TAG_i), b = formatting_id(TAG_b);
+  FormatDecision *changes = calloc(4 * GROUPS, sizeof(*changes));
+  assert(changes);
+  uint32_t seed = 7;
+  for (unsigned n = 0; n < GROUPS; n++) {
+    seed = (uint32_t)((uint64_t)seed * 48271 % 2147483647);
+    uint8_t last = seed % 2 ? 1 : 3;
+    changes[4 * n] =
+      (FormatDecision){.features = 48 + i, .result = 2, .correction = 2};
+    changes[4 * n + 1] =
+      (FormatDecision){.features = 48 + b, .result = 3, .correction = 3};
+    changes[4 * n + 2] = (FormatDecision){
+      .features = 48 + b,
+      .result = last,
+      .correction = last == 1 ? 0 : last
+    };
+    changes[4 * n + 3] =
+      (FormatDecision){.features = formatting_id(TAG_em), .result = 3};
+  }
+  FormatForecast forecast = {.changes = changes, .last_change = 4 * GROUPS};
+  Scanner s = {0};
+  assert(cache_format_changes(&s, &forecast));
+  free(changes);
+  assert(s.change_left == 4 * GROUPS);
+  assert(s.change_names & (1u << formatting_id(TAG_em)));
+  assert(s.change_key == CHANGE_CHOICES);
+  s.displaced_names = (uint16_t)(1u << i);
+  s.displaced[i] = 1;
+  char buffer[TREE_SITTER_SERIALIZATION_BUFFER_SIZE];
+  unsigned size = tree_sitter_html_external_scanner_serialize(&s, buffer);
+  tree_sitter_html_external_scanner_deserialize(&s, buffer, size);
+  assert(next_format_result(&s, NULL, TAG_i, STRAY_END) == NESTED_ELEMENT);
+}
+
 static void missing_format_ranks_keep_only_unanimous_results(void) {
   unsigned id = formatting_id(TAG_b);
   Scanner choices = {
     .change_key = CHANGE_CHOICES,
-    .change_contexts = UINT64_C(1) << id,
+    .change_names = UINT64_C(1) << id,
     .change_left = 4,
     .change_width = 4,
-    // First rank is partial; subsequent slots have no rank bits left.
     .change_period = 1,
     .change_pattern = {0xce, 0x49, 1}
   };
@@ -398,7 +516,7 @@ static void retained_format_ranks_repeat_after_an_unknown_suffix(void) {
   unsigned b = formatting_id(TAG_b), i = formatting_id(TAG_i);
   Scanner s = {
     .change_key = CHANGE_CHOICES,
-    .change_contexts = (UINT64_C(1) << b) | (UINT64_C(1) << i),
+    .change_names = (UINT64_C(1) << b) | (UINT64_C(1) << i),
     .change_features = 1,
     .change_left = 4,
     .change_width = 1,
@@ -407,7 +525,6 @@ static void retained_format_ranks_repeat_after_an_unknown_suffix(void) {
     .change_cycle = 3,
     .change_index = 1
   };
-  // b and i select different columns. A name outside the forecast has no rank.
   assert(!(b & 1) && (i & 1));
   assert(
     next_format_result(&s, NULL, TAG_em, STRAY_END) == STRAY_END &&
@@ -427,7 +544,10 @@ static void retained_format_ranks_repeat_after_an_unknown_suffix(void) {
 }
 
 int main(void) {
+  saved_format_hints_emit_mixed_and_repeating_ends_without_rereading();
+  marker_suffix_checks_require_a_possible_formatting_end();
   missing_format_ranks_keep_only_unanimous_results();
+  absolute_format_results_survive_a_changed_displaced_context();
   retained_format_ranks_repeat_after_an_unknown_suffix();
   round_trip(&(Scanner){
     .change_left = UINT32_MAX,
@@ -450,7 +570,7 @@ int main(void) {
     .change_phase = 2,
     .change_width = 3,
     .change_pattern = {0x35, 7},
-    .change_contexts = UINT64_MAX
+    .change_names = UINT16_MAX
   };
   choices.change_pattern[sizeof(choices.change_pattern) - 1] = 0xb8;
   fit_format_changes(&choices);
@@ -458,6 +578,12 @@ int main(void) {
   assert(choices.change_pattern[2] == 0x17);
   round_trip(&choices);
 
+  Scanner detached = {.listed_formats = (uint16_t)(1u << formatting_id(TAG_i))};
+  set_open(&detached, TAG_b, true, FORMAT_ENDED + 4);
+  set_open(&detached, TAG_i, true, end_scope(&detached, TAG_i, false));
+  round_trip(&detached);
+  detached.removal_child = UINT32_MAX;
+  round_trip(&detached);
   round_trip(&(Scanner){.body_ended = true});
   round_trip(&(Scanner){.tail_closes_html = true});
   round_trip(&(Scanner){.html_start = true});

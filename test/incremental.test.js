@@ -505,6 +505,46 @@ test("renaming an arbitrary ancestor updates the outcome on the final closing na
 
 for (const { name, initial, edits } of [
   {
+    name: "inserting an earlier object end exposes outer formatting to three later namesakes",
+    initial: "<b><object><b><b><b></b></b></b></object><div></b>",
+    edits: [
+      { offset: 11, removed: 0, inserted: "</object>" },
+      { offset: 11, removed: 9, inserted: "" },
+    ],
+  },
+  {
+    name: "changing an earlier attribute updates eviction across a later block",
+    initial: "<b><b><b><b></b></b></b><div></b>x</div>",
+    edits: [
+      { offset: 2, removed: 0, inserted: " x" },
+      { offset: 2, removed: 2, inserted: "" },
+    ],
+  },
+  {
+    name: "changing the first crossed name updates the remaining block and formatting ends",
+    initial: "<b><i><li></i></b>x</li>y",
+    edits: [
+      { offset: 12, removed: 1, inserted: "b" },
+      { offset: 12, removed: 1, inserted: "i" },
+    ],
+  },
+  {
+    name: "closing and reopening an object marker changes the formatting left after a cell",
+    initial: "<table><td><b><object></td>t</b>",
+    edits: [
+      { offset: 22, removed: 0, inserted: "</object>" },
+      { offset: 22, removed: 9, inserted: "" },
+    ],
+  },
+  {
+    name: "reconstructing a formatting copy changes the namespace after a select end",
+    initial: "<math><mi><select><b></select><mglyph/>",
+    edits: [
+      { offset: 30, removed: 0, inserted: "x" },
+      { offset: 30, removed: 1, inserted: "" },
+    ],
+  },
+  {
     name: "renaming rtc outside ruby updates the diagnostic on rt after a nested element closes",
     initial: "<rtc><span></span><rt>x</rt></rtc>",
     edits: [
@@ -818,6 +858,46 @@ for (const { name, initial, edits } of [
     }
   });
 }
+
+test("a completed formatting group preserves the diagnoses of an edited later group", () => {
+  const entries = 73;
+  const completed = "<p><b></p><p><b></p>x</b></b>";
+  const starts = completed + "<p><b></p>".repeat(entries);
+  const at = starts.lastIndexOf("<b>") + 2;
+  const parser = createParser();
+  let tree;
+  let previous = "";
+  for (const attribute of ["", " id=x", ""]) {
+    const prefix = `${starts.slice(0, at)}${attribute}${starts.slice(at)}x`;
+    const source = prefix + "</b>".repeat(entries);
+    if (tree) {
+      tree.edit({
+        startIndex: at,
+        oldEndIndex: at + previous.length,
+        newEndIndex: at + attribute.length,
+        startPosition: { row: 0, column: at },
+        oldEndPosition: { row: 0, column: at + previous.length },
+        newEndPosition: { row: 0, column: at + attribute.length },
+      });
+    }
+    tree = parser.parse(source, tree);
+    assert.deepEqual(
+      snapshot(tree.rootNode),
+      snapshot(createParser().parse(source).rootNode),
+    );
+    const accepted = attribute ? 4 : 3;
+    assert.deepEqual(
+      tree.rootNode
+        .descendantsOfType("unexpected_end_tag")
+        .map((node) => node.startIndex),
+      Array.from(
+        { length: entries - accepted },
+        (_, i) => prefix.length + 4 * (accepted + i),
+      ),
+    );
+    previous = attribute;
+  }
+});
 
 test("changing a hidden input to text and back switches the body field and frameset diagnostics", () => {
   const parser = createParser();

@@ -5,22 +5,26 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { npmArchive, root, run, runNpm } from "../support/build.js";
 
-test("an npm tarball builds and exposes the HTML language, node types and query", () => {
-  const directory = mkdtempSync(join(tmpdir(), "tree-sitter-html-node-"));
+test("npm archives build installable Node.js bindings with their public API", () => {
+  const temporaryRoot =
+    process.platform === "win32"
+      ? process.env.RUNNER_TEMP || tmpdir()
+      : tmpdir();
+  const directory = mkdtempSync(join(temporaryRoot, "node-"));
   try {
-    const tarball = npmArchive(directory);
+    const archive = npmArchive(directory);
     writeFileSync(
       join(directory, "package.json"),
       JSON.stringify({
         private: true,
         type: "module",
         allowScripts: {
-          [`file:${tarball.replaceAll("\\", "/")}`]: true,
+          [`file:${archive.replaceAll("\\", "/")}`]: true,
           "tree-sitter": true,
         },
       }),
     );
-    runNpm(["install", tarball], directory);
+    runNpm(["install", archive], directory);
     copyFileSync(
       join(root, "test/bindings.test.js"),
       join(directory, "bindings.test.js"),

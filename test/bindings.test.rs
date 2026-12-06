@@ -1,20 +1,22 @@
-use konomanoasa_tree_sitter_html as html;
+use konomanoasa_tree_sitter_html as grammar;
 use tree_sitter::{Parser, Query, QueryCursor, StreamingIterator};
 
 #[test]
 fn parses_html_and_captures_written_tag_names() {
   let source = "<!doctype html><p>text</p>";
-  let language = html::LANGUAGE.into();
+  let language = grammar::LANGUAGE.into();
   let mut parser = Parser::new();
   parser.set_language(&language).unwrap();
+  assert_eq!(language.name(), Some("html"));
   let tree = parser.parse(source, None).unwrap();
-  assert_eq!(tree.root_node().kind(), "document");
-  assert!(!tree.root_node().has_error());
-  assert!(html::NODE_TYPES.contains("\"syntax_issue\""));
-  let query = Query::new(&language, html::HIGHLIGHTS_QUERY).unwrap();
+  let root = tree.root_node();
+  assert_eq!(root.kind(), "document");
+  assert_eq!(root.byte_range(), 0..source.len());
+  assert!(!root.has_error());
+  assert!(grammar::NODE_TYPES.contains("\"syntax_issue\""));
+  let query = Query::new(&language, grammar::HIGHLIGHTS_QUERY).unwrap();
   let mut cursor = QueryCursor::new();
-  let mut captures =
-    cursor.captures(&query, tree.root_node(), source.as_bytes());
+  let mut captures = cursor.captures(&query, root, source.as_bytes());
   let mut tags = Vec::new();
   while let Some((matched, index)) = captures.next() {
     let capture = matched.captures()[*index];

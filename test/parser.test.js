@@ -993,7 +993,7 @@ test("the end tag selects normal, list item, button or special-element scope", (
   }
 });
 
-test("a misnested formatting end keeps its block open until the written block end", () => {
+test("a misnested formatting end keeps its block open until the written block end, also below a foreign namesake", () => {
   for (const [format, block] of [
     ["b", "div"],
     ["font", "section"],
@@ -1026,6 +1026,302 @@ test("a misnested formatting end keeps its block open until the written block en
     );
     assert.equal(root.descendantsOfType("missing_end_tag").length, 0, source);
   }
+  for (const [format, block] of [
+    ["a", "p"],
+    ["font", "section"],
+  ]) {
+    const close = `</${format}>`;
+    const source = `<svg><${format}><desc><${format}><${block}><x-a>x${close}y</${block}>`;
+    const root = createParser().parse(source).rootNode;
+    assert.ok(!root.hasError, source);
+    assert.deepEqual(
+      root.descendantsOfType("misnested_end_tag").map((n) => n.startIndex),
+      [source.indexOf(close)],
+      source,
+    );
+    assert.equal(
+      root.descendantsOfType("unexpected_end_tag").length,
+      0,
+      source,
+    );
+  }
+});
+
+test("successive formatting ends keep the surviving block and release detached ancestors", () => {
+  for (const { source, crossed, stray, block } of [
+    {
+      source: "<b><i><li></i></b>x</li>y",
+      crossed: [10, 14],
+      stray: [],
+      block: "<li>",
+    },
+    {
+      source: "<b><b><b><div></b></b></b>x</div>y</b>",
+      crossed: [14, 18, 22],
+      stray: [34],
+      block: "<div>",
+    },
+    {
+      source: "<b><span><li></b>x</li>y</span>",
+      crossed: [13],
+      stray: [24],
+      block: "<li>",
+    },
+    {
+      source: "<p><b></p><b><h1></b>x</b></h1>y</b>",
+      crossed: [17, 22],
+      stray: [32],
+      block: "<h1>",
+    },
+  ]) {
+    const root = createParser().parse(source).rootNode;
+    assert.ok(!root.hasError, source);
+    assert.deepEqual(
+      root.descendantsOfType("misnested_end_tag").map((n) => n.startIndex),
+      crossed,
+      source,
+    );
+    assert.deepEqual(
+      root.descendantsOfType("unexpected_end_tag").map((n) => n.startIndex),
+      stray,
+      source,
+    );
+    const [x, y] = root.descendantsOfType("text");
+    assert.equal(x.parent?.childForFieldName("start_tag")?.text, block, source);
+    assert.equal(y.parent?.type, "implied_body", source);
+  }
+});
+
+test("adoption removes inline entries beyond the third and leaves the copy created at the eighth block", () => {
+  for (const gap of [2, 3, 4]) {
+    const source = `<b><i><u></u>${"<span>".repeat(gap)}<div></b>x</div>y</i>`;
+    const root = createParser().parse(source).rootNode;
+    assert.ok(!root.hasError);
+    assert.deepEqual(
+      root.descendantsOfType("unexpected_end_tag").map((n) => n.startIndex),
+      gap < 3 ? [] : [source.lastIndexOf("</i>")],
+    );
+  }
+  for (const { blocks, crossed, stray } of [
+    { blocks: 7, crossed: [0], stray: [1, 2] },
+    { blocks: 8, crossed: [0], stray: [2] },
+    { blocks: 9, crossed: [0, 1], stray: [2] },
+    { blocks: 16, crossed: [0, 1], stray: [] },
+  ]) {
+    const prefix = `<b>${"<div>".repeat(blocks)}`;
+    const root = createParser().parse(`${prefix}</b>x</b>x</b>`).rootNode;
+    assert.ok(!root.hasError);
+    assert.deepEqual(
+      root.descendantsOfType("misnested_end_tag").map((n) => n.startIndex),
+      crossed.map((i) => prefix.length + 5 * i),
+    );
+    assert.deepEqual(
+      root.descendantsOfType("unexpected_end_tag").map((n) => n.startIndex),
+      stray.map((i) => prefix.length + 5 * i),
+    );
+  }
+  for (const blocks of [7, 8, 9]) {
+    const prefix = `<b>${"<div>".repeat(blocks - 1)}<h1></b>`;
+    const root = createParser().parse(`${prefix}<h2>x</h2>y</h1>`).rootNode;
+    assert.ok(!root.hasError);
+    const h2 = root
+      .descendantsOfType("start_tag")
+      .find((n) => n.text === "<h2>");
+    assert.equal(
+      h2?.parent?.parent?.childForFieldName("start_tag")?.text,
+      blocks === 8 ? "<h1>" : "<div>",
+    );
+    assert.deepEqual(
+      root.descendantsOfType("unexpected_end_tag").map((n) => n.text),
+      blocks === 8 ? [] : ["</h1>"],
+    );
+  }
+});
+
+test("elements removed by an adoption whose end tag name reaches EOF stay repairable", () => {
+  const parser = createParser();
+  const missingEnds = (source) => {
+    const root = parser.parse(source).rootNode;
+    assert.ok(!root.hasError, source);
+    return root
+      .descendantsOfType("missing_end_tag")
+      .map(
+        (reason) =>
+          `${reason.parent?.parent?.parent?.childForFieldName("start_tag")?.text} ${reason.parent?.type}`,
+      );
+  };
+  for (const { source, cut, closed } of [
+    {
+      source: "<b><span><div></b",
+      cut: ["<div> incomplete_syntax", "<span> incomplete_syntax"],
+      closed: ["<div> incomplete_syntax", "<span> invalid_syntax"],
+    },
+    {
+      source: "<b><i><u><s><em><div></b",
+      cut: [
+        "<div> incomplete_syntax",
+        "<em> incomplete_syntax",
+        "<s> incomplete_syntax",
+        "<u> incomplete_syntax",
+        "<i> incomplete_syntax",
+      ],
+      closed: [
+        "<div> incomplete_syntax",
+        "<em> incomplete_syntax",
+        "<s> incomplete_syntax",
+        "<u> incomplete_syntax",
+        "<i> invalid_syntax",
+      ],
+    },
+    {
+      source: "<b><span><div></b>x<b><span><div></b",
+      cut: [
+        "<div> incomplete_syntax",
+        "<span> incomplete_syntax",
+        "<div> incomplete_syntax",
+        "<span> invalid_syntax",
+      ],
+      closed: [
+        "<div> incomplete_syntax",
+        "<span> invalid_syntax",
+        "<div> incomplete_syntax",
+        "<span> invalid_syntax",
+      ],
+    },
+  ]) {
+    assert.deepEqual(missingEnds(source), cut, source);
+    assert.deepEqual(missingEnds(`${source}>`), closed, `${source}>`);
+  }
+});
+
+test("an evicted formatting element uses the special-element barrier for its end tag", () => {
+  for (const { opening, middle, expected } of [
+    { opening: "<b>", middle: "<div>", expected: "unexpected_end_tag" },
+    { opening: "<b x>", middle: "<div>", expected: "misnested_end_tag" },
+    { opening: "<b>", middle: "<span>", expected: "end_tag" },
+  ]) {
+    const prefix = `${opening}<b><b><b></b></b></b>${middle}`;
+    const root = createParser().parse(`${prefix}</b>x`).rootNode;
+    assert.ok(!root.hasError);
+    const end = root
+      .descendantsOfType("end_tag")
+      .find((n) => n.startIndex === prefix.length);
+    assert.ok(end);
+    if (expected === "end_tag")
+      assert.equal(end.parent?.childForFieldName("end_tag")?.id, end.id);
+    else assert.equal(end.parent?.type, expected);
+  }
+});
+
+test("popping an object and clearing the last cell marker have distinct formatting effects", () => {
+  for (const { prefix, expected } of [
+    {
+      prefix: "<table><b><object><table><a>",
+      expected: ["unexpected_end_tag", "unexpected_end_tag"],
+    },
+    {
+      prefix: "<table><td><b><object></td>t",
+      expected: ["end_tag", "unexpected_end_tag"],
+    },
+    {
+      prefix: "<table><td><b><object></object></td>t",
+      expected: ["unexpected_end_tag", "unexpected_end_tag"],
+    },
+  ]) {
+    const root = createParser().parse(`${prefix}</b></b>`).rootNode;
+    assert.ok(!root.hasError);
+    assert.deepEqual(
+      root
+        .descendantsOfType("end_tag")
+        .filter((n) => n.startIndex >= prefix.length)
+        .map((n) =>
+          n.parent?.type === "unexpected_end_tag" ? n.parent.type : n.type,
+        ),
+      expected,
+      prefix,
+    );
+  }
+});
+
+test("MathML text integration uses the current node after formatting reconstruction", () => {
+  for (const tag of ["mglyph", "malignmark"]) {
+    for (const text of ["", "x", "&amp;"]) {
+      const prefix = `<math><mi><select><b></select>${text}`;
+      const root = createParser().parse(`${prefix}<${tag}/>`).rootNode;
+      assert.ok(!root.hasError);
+      assert.deepEqual(
+        root
+          .descendantsOfType("non_void_element_trailing_solidus")
+          .map((n) => n.startIndex),
+        text ? [prefix.length + tag.length + 1] : [],
+      );
+    }
+  }
+});
+
+test("a misnested formatting end pops the reconstructed copies above its block", () => {
+  const prefix = "<u><div><ul><b></ul><object></object></u>";
+  for (const { tail, text, unexpected } of [
+    { tail: "</b>x</b>", text: ["x"], unexpected: ["</b>", "</b>"] },
+    { tail: "x</b>y", text: ["x", "y"], unexpected: [] },
+  ]) {
+    const source = prefix + tail;
+    const root = createParser().parse(source).rootNode;
+    assert.ok(!root.hasError, source);
+    const div = root
+      .descendantsOfType("element")
+      .find((n) => n.childForFieldName("start_tag")?.text === "<div>");
+    assert.deepEqual(
+      div?.namedChildren.filter((n) => n.type === "text").map((n) => n.text),
+      text,
+      source,
+    );
+    assert.deepEqual(
+      root.descendantsOfType("misnested_end_tag").map((n) => n.text),
+      ["</u>"],
+      source,
+    );
+    assert.deepEqual(
+      root.descendantsOfType("unexpected_end_tag").map((n) => n.text),
+      unexpected,
+      source,
+    );
+  }
+});
+
+test("a table structure start pops the reconstructed copies above the table", () => {
+  for (const [tail, unexpected] of [
+    ["</b>", ["</b>"]],
+    ["y</b>", []],
+  ]) {
+    const source = `<table><b><table>x<td></td>${tail}`;
+    const root = createParser().parse(source).rootNode;
+    assert.ok(!root.hasError, source);
+    assert.deepEqual(
+      root.descendantsOfType("unexpected_end_tag").map((n) => n.text),
+      unexpected,
+      source,
+    );
+  }
+});
+
+test("a reconstructed copy as the current node keeps a heading, option or ruby element open", () => {
+  for (const [source, outer, inner] of [
+    ["<h1><p><b></p>x<h2>y", "<h1>", "<h2>"],
+    ["<option><i><s></i>x<option>y", "<option>", "<option>"],
+    ["<select><option><i><s></i>x<option>y", "<option>", "<option>"],
+    ["<ruby><rb><i><s></i>x<rt>y", "<rb>", "<rt>"],
+  ]) {
+    const root = createParser().parse(source).rootNode;
+    assert.ok(!root.hasError, source);
+    const last = root.descendantsOfType("element").at(-1);
+    assert.equal(last?.childForFieldName("start_tag")?.text, inner, source);
+    assert.equal(
+      last?.parent?.childForFieldName("start_tag")?.text,
+      outer,
+      source,
+    );
+  }
 });
 
 test("an implicitly closed formatting element takes precedence over a still-open namesake", () => {
@@ -1049,7 +1345,7 @@ test("an implicitly closed formatting element takes precedence over a still-open
   }
 });
 
-test("formatting reconstruction follows character tokens, element starts and marker boundaries", () => {
+test("formatting reconstruction follows character tokens, element starts and marker boundaries, also in integration points", () => {
   for (const { between, unexpected } of [
     { between: "&amp;", unexpected: [] },
     { between: "&?", unexpected: [] },
@@ -1070,6 +1366,22 @@ test("formatting reconstruction follows character tokens, element starts and mar
       unexpected.map((i) => closes[i]),
       source,
     );
+  }
+  for (const context of ["<svg><desc>", "<math><mi>"]) {
+    for (const [between, unexpected] of [
+      ["x", []],
+      ["&amp;", []],
+      ["", ["</b>"]],
+    ]) {
+      const source = `${context}<p><b></p>${between}</b>`;
+      const root = createParser().parse(source).rootNode;
+      assert.ok(!root.hasError, source);
+      assert.deepEqual(
+        root.descendantsOfType("unexpected_end_tag").map((n) => n.text),
+        unexpected,
+        source,
+      );
+    }
   }
 });
 
@@ -1108,6 +1420,21 @@ test("a crossed reconstructed end leaves older copies of the popped name on the 
       "implied_body",
     );
   }
+});
+
+test("a displaced entry shadowed by a written namesake stays below younger copies", () => {
+  const source = "<b><u></b><span><li><i></li><u></u></i></u>x";
+  const root = createParser().parse(source).rootNode;
+  assert.ok(!root.hasError);
+  const span = root
+    .descendantsOfType("element")
+    .find((n) => n.childForFieldName("start_tag")?.text === "<span>");
+  assert.equal(span?.endIndex, source.lastIndexOf("</u>"));
+  assert.deepEqual(root.descendantsOfType("unexpected_end_tag"), []);
+  assert.equal(
+    root.descendantsOfType("text").at(-1)?.parent?.type,
+    "implied_body",
+  );
 });
 
 test("equivalent formatting entries compete across paragraph ends until a marker", () => {
@@ -1277,7 +1604,13 @@ test("an overflowing formatting order preserves certain issues and the ranges of
     );
     for (const [i, order] of groups.reverse().entries()) {
       const at = prefix.length + i * ends.length;
-      assert.ok(crossed.delete(at), `missing misnested </i> at group ${i}`);
+      if (!crossed.delete(at)) {
+        const node = root.descendantForIndex(at, at + 4);
+        assert.fail(
+          `missing misnested </i> at group ${i} of ${size}, index ${at}: ` +
+            `found ${node.type} [${node.startIndex}, ${node.endIndex}) under ${node.parent?.type}`,
+        );
+      }
       assert.ok(
         stray.delete(at + 4),
         `missing unexpected first </b> at group ${i}`,
@@ -1361,9 +1694,23 @@ test("a reconstructed end unwinds written inline children, preserves blocks and 
     {
       middle: "<div><span></b>y</span></div>",
       child: "<span>",
-      written: "<span></b>y</span>",
+      written: "<span>",
+      unexpected: ["</span>"],
+      misnested: ["</b>"],
+    },
+    {
+      middle: "<div><p><span></b>y</p></div>",
+      child: "<span>",
+      written: "<span>",
       unexpected: [],
       misnested: ["</b>"],
+    },
+    {
+      middle: "<svg><g></b>y",
+      child: "<svg>",
+      written: "<svg><g>",
+      unexpected: [],
+      misnested: [],
     },
     {
       middle: "<select></b></select></b>",
@@ -1390,6 +1737,68 @@ test("a reconstructed end unwinds written inline children, preserves blocks and 
       middle,
     );
   }
+});
+
+test("a reconstructed end pops a copy hidden by its written namesake, without a later end of that name", () => {
+  const parser = createParser();
+  for (const source of [
+    "<p><u><i></p><i></u>",
+    "<p><u><i></p><b><i></u>",
+    "<p><u><b></p><i><b></u>x",
+    "<p><u><i></p><i></u></i>",
+  ]) {
+    const root = parser.parse(source).rootNode;
+    assert.ok(!root.hasError, source);
+    assert.deepEqual(
+      root.descendantsOfType("misnested_end_tag").map((n) => n.text),
+      ["</u>"],
+      source,
+    );
+  }
+});
+
+test("a new anchor or nobr closes the elements written above its reconstructed namesake in scope", () => {
+  for (const { source, written, sibling } of [
+    { source: "<p><a></p>x<span><a>y", written: "<span>", sibling: true },
+    { source: "<p><nobr></p>x<span><nobr>y", written: "<span>", sibling: true },
+    {
+      source: "<p><a></p>x<object><span><a>y",
+      written: "<span><a>y",
+      sibling: false,
+    },
+    {
+      source: "<p><a></p>x<svg><foreignObject><span><a>y",
+      written: "<span><a>y",
+      sibling: false,
+    },
+  ]) {
+    const root = createParser().parse(source).rootNode;
+    assert.ok(!root.hasError, source);
+    const elements = root.descendantsOfType("element");
+    const span = elements.find(
+      (n) => n.childForFieldName("start_tag")?.text === "<span>",
+    );
+    assert.equal(span?.text, written, source);
+    assert.equal(elements.at(-1)?.parent?.type === "implied_body", sibling);
+  }
+});
+
+test("a new nobr runs the adoption agency algorithm on a younger copy of its name", () => {
+  const source = "<nobr><select><nobr><input type=hidden><nobr>x";
+  const root = createParser().parse(source).rootNode;
+  assert.ok(!root.hasError);
+  const nobrs = root
+    .descendantsOfType("element")
+    .filter((n) => n.childForFieldName("start_tag")?.text === "<nobr>");
+  assert.deepEqual(
+    nobrs.map((n) => [n.startIndex, n.endIndex]),
+    [
+      [0, source.length],
+      [14, 20],
+      [39, source.length],
+    ],
+  );
+  assert.equal(nobrs[2]?.parent?.startIndex, 0);
 });
 
 test("only the three youngest formatting entries with equivalent attributes are reconstructed", () => {
@@ -1599,7 +2008,7 @@ test("table start tags close an integration point and its foreign ancestors in t
   }
 });
 
-test("table insertion modes insert a form or hidden input without the body rules' implied ends", () => {
+test("table insertion modes insert a form or hidden input without the body rules' implied ends or reconstruction", () => {
   for (const [source, keeps] of Object.entries({
     "<table><div><form>x</form></div></table>": false,
     "<table><svg><desc><form>x</form></desc></svg></table>": false,
@@ -1641,6 +2050,33 @@ test("table insertion modes insert a form or hidden input without the body rules
     assert.equal(
       input?.parent?.childForFieldName("start_tag")?.text,
       owner,
+      source,
+    );
+  }
+  for (const { source, reconstructed } of [
+    {
+      source: "<table><tr><x-a><b></x-a><input type=hidden></b>",
+      reconstructed: false,
+    },
+    {
+      source: "<table><x-a><span><b></span><input type=hidden></b>",
+      reconstructed: false,
+    },
+    {
+      source: "<template><tbody></tbody><x-a><b></x-a><input type=hidden></b>",
+      reconstructed: false,
+    },
+    { source: "<table><tr><x-a><b></x-a><input></b>", reconstructed: true },
+    {
+      source: "<table><td><x-a><b></x-a><input type=hidden></b>",
+      reconstructed: true,
+    },
+  ]) {
+    const root = createParser().parse(source).rootNode;
+    assert.ok(!root.hasError, source);
+    assert.deepEqual(
+      root.descendantsOfType("unexpected_end_tag").map((n) => n.text),
+      reconstructed ? [] : ["</b>"],
       source,
     );
   }
@@ -1873,7 +2309,7 @@ test("content after the body resumes only on tokens that the after body rules re
   }
 });
 
-test("removing the form pointer's element preserves descendants and exposes the previous scope", () => {
+test("removing the form pointer's element preserves descendants and reconstructed copies and exposes the previous scope", () => {
   for (const { source, target, end, stray } of [
     {
       source: "<form><div></form>x</div>y",
@@ -1937,6 +2373,23 @@ test("removing the form pointer's element preserves descendants and exposes the 
         ["</form>"],
       );
     }
+  }
+  for (const { source, stray } of [
+    { source: "<p><a><form>x</form></a>", stray: [] },
+    { source: "<p><b><form><i>x</form>y</b>", stray: [] },
+    { source: "<form><p><b><p>t</form>x</p>", stray: [] },
+    {
+      source: "<template><p><a><form>x</form></a></template>",
+      stray: ["</a>"],
+    },
+  ]) {
+    const root = createParser().parse(source).rootNode;
+    assert.ok(!root.hasError, source);
+    assert.deepEqual(
+      root.descendantsOfType("unexpected_end_tag").map((n) => n.text),
+      stray,
+      source,
+    );
   }
 });
 
