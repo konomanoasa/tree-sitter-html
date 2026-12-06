@@ -1606,9 +1606,19 @@ test("an overflowing formatting order preserves certain issues and the ranges of
       const at = prefix.length + i * ends.length;
       if (!crossed.delete(at)) {
         const node = root.descendantForIndex(at, at + 4);
+        const trace = [];
+        const replay = createParser();
+        replay.setLogger((name, params) => {
+          if (
+            name.startsWith("format_") &&
+            trace.length < 20
+          )
+            trace.push([name, params]);
+        });
+        replay.parse(source);
         assert.fail(
           `missing misnested </i> at group ${i} of ${size}, index ${at}: ` +
-            `found ${node.type} [${node.startIndex}, ${node.endIndex}) under ${node.parent?.type}`,
+            `found ${node.type} [${node.startIndex}, ${node.endIndex}) under ${node.parent?.type}; replay ${JSON.stringify(trace)}`,
         );
       }
       assert.ok(

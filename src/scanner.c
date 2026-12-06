@@ -2076,6 +2076,17 @@ static unsigned next_format_choice(
     }
     code = choice_bits(possible) ? 1 : choice_code(possible, 0);
   }
+  if (lexer && lexer->log)
+    lexer->log(
+      lexer,
+      "format_choice state:%u, slot:%u, mask:%u, rank:%u, code:%u, index:%u",
+      state,
+      slot,
+      mask,
+      rank,
+      code,
+      index
+    );
   index += bits;
   if (s->change_cycle && index >= s->change_cycle) index = 0;
   else if (!s->change_cycle && index > s->change_period)
@@ -2135,7 +2146,18 @@ static unsigned
 forecast_end(Scanner *s, TSLexer *lexer, enum Tag tag, unsigned original) {
   FormatForecast *f = format_forecast(s);
   if (!f) {
+    uint32_t left = s->change_left, skip = s->change_skip;
     unsigned result = next_format_result(s, lexer, tag, original);
+    if (lexer->log && !s->planning)
+      lexer->log(
+        lexer,
+        "format_end tag:%s, left:%u, skip:%u, ordinary:%u, result:%u",
+        tags[tag].name,
+        left,
+        skip,
+        original,
+        result
+      );
     if (
       s->open[tag] >= FORMAT_ENDED &&
       original == STRAY_END &&
@@ -6318,11 +6340,30 @@ static bool load_format_hints(Scanner *s, TSLexer *lexer) {
       !f.depth && !f.nested_change && !f.needed && (!f.ordinal || !f.ambiguous)
     )
       s->hint_skip = 1;
+    if (lexer->log && f.last_change)
+      lexer->log(
+        lexer,
+        "format_first features:%u, result:%u, correction:%u",
+        (unsigned)f.changes[0].features,
+        (unsigned)f.changes[0].result,
+        (unsigned)f.changes[0].correction
+      );
     if (!s->hint_remaining && !s->change_left) ok = cache_format_changes(s, &f);
     if (!s->hint_remaining) s->hint_remaining = (uint32_t)f.needed;
     if (s->hint_remaining > f.end_count) ok = false;
     else cache_format_hints(s, f.ends);
   }
+  if (lexer->log)
+    lexer->log(
+      lexer,
+      "format_plan ends:%u, changes:%u, skip:%u, left:%u, kind:%u, ok:%u",
+      f.ordinal,
+      (unsigned)f.last_change,
+      s->change_skip,
+      s->change_left,
+      (unsigned)s->change_key,
+      (unsigned)ok
+    );
   free_owner_scan(&plan);
   for (size_t i = 0; i < f.count; i++) {
     ts_free(f.entries[i].attrs.names);
