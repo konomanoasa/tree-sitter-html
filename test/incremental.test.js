@@ -5,11 +5,13 @@ import { createParser } from "./support/parser.js";
 function snapshot(node) {
   return [
     node.type,
+    node.isNamed,
+    node.isMissing,
     node.startIndex,
     node.endIndex,
     node.startPosition,
     node.endPosition,
-    ...node.children.map((child, index) => [
+    node.children.map((child, index) => [
       node.fieldNameForChild(index),
       snapshot(child),
     ]),
@@ -26,24 +28,48 @@ test("editing a processing target changes the issue, its owner and the recovered
   const eof = "eof_in_processing_instruction";
   let source = "<?";
   let tree = parser.parse(source);
-  for (const { at, remove = 0, insert, reason, text = "", rest = "" } of [
-    { at: 2, insert: ">", reason: first, text: ">" },
-    { at: 2, insert: "?", reason: first, text: "?" },
-    { at: 2, remove: 1, insert: "1x", reason: first, text: "1", rest: "x" },
-    { at: 2, remove: 1, insert: "_", reason: null },
-    { at: 3, insert: "!", reason: later, text: "!", rest: "x" },
-    { at: 2, remove: 2, insert: "é", reason: first, text: "é", rest: "x" },
-    { at: 2, remove: 3, insert: "", reason: eof },
+  for (const {
+    startIndex,
+    deleteCount = 0,
+    insert,
+    reason,
+    text = "",
+    rest = "",
+  } of [
+    { startIndex: 2, insert: ">", reason: first, text: ">" },
+    { startIndex: 2, insert: "?", reason: first, text: "?" },
+    {
+      startIndex: 2,
+      deleteCount: 1,
+      insert: "1x",
+      reason: first,
+      text: "1",
+      rest: "x",
+    },
+    { startIndex: 2, deleteCount: 1, insert: "_", reason: null },
+    { startIndex: 3, insert: "!", reason: later, text: "!", rest: "x" },
+    {
+      startIndex: 2,
+      deleteCount: 2,
+      insert: "é",
+      reason: first,
+      text: "é",
+      rest: "x",
+    },
+    { startIndex: 2, deleteCount: 3, insert: "", reason: eof },
   ]) {
     tree.edit({
-      startIndex: at,
-      oldEndIndex: at + remove,
-      newEndIndex: at + insert.length,
-      startPosition: { row: 0, column: at },
-      oldEndPosition: { row: 0, column: at + remove },
-      newEndPosition: { row: 0, column: at + insert.length },
+      startIndex,
+      oldEndIndex: startIndex + deleteCount,
+      newEndIndex: startIndex + insert.length,
+      startPosition: { row: 0, column: startIndex },
+      oldEndPosition: { row: 0, column: startIndex + deleteCount },
+      newEndPosition: { row: 0, column: startIndex + insert.length },
     });
-    source = source.slice(0, at) + insert + source.slice(at + remove);
+    source =
+      source.slice(0, startIndex) +
+      insert +
+      source.slice(startIndex + deleteCount);
     tree = parser.parse(source, tree);
     assert.deepEqual(
       snapshot(tree.rootNode),
@@ -81,25 +107,25 @@ test("editing the script escape and end tag updates their EOF issues independent
   const missing = "missing_end_tag";
   let source = "<!doctype html><script>";
   let tree = parser.parse(source);
-  for (const { remove = 0, append = "", expected } of [
-    { append: "<!-", expected: [missing] },
-    { append: "-x", expected: [escaped, missing] },
-    { append: "-->", expected: [missing] },
-    { append: "</script>", expected: [] },
-    { remove: "</script>".length, expected: [missing] },
-    { remove: "-->".length, expected: [escaped, missing] },
+  for (const { deleteCount = 0, insert = "", expected } of [
+    { insert: "<!-", expected: [missing] },
+    { insert: "-x", expected: [escaped, missing] },
+    { insert: "-->", expected: [missing] },
+    { insert: "</script>", expected: [] },
+    { deleteCount: "</script>".length, expected: [missing] },
+    { deleteCount: "-->".length, expected: [escaped, missing] },
     {
-      append: "<ScRiPt>\0",
+      insert: "<ScRiPt>\0",
       expected: ["unexpected_null_character", escaped, missing],
     },
     {
-      append: "</script>",
+      insert: "</script>",
       expected: ["unexpected_null_character", escaped, missing],
     },
-    { append: "</script>", expected: ["unexpected_null_character"] },
+    { insert: "</script>", expected: ["unexpected_null_character"] },
   ]) {
-    const start = source.length - remove;
-    const next = source.slice(0, start) + append;
+    const start = source.length - deleteCount;
+    const next = source.slice(0, start) + insert;
     tree.edit({
       startIndex: start,
       oldEndIndex: source.length,
@@ -398,107 +424,107 @@ for (const { name, initial, edits } of [
     name: "lengthening and shortening an arbitrary opening crosses the name storage boundary",
     initial: `${nestedStart}><span></x-app><x-next></x-next>`,
     edits: [
-      { offset: nestedStart.length, removed: 0, inserted: "z" },
-      { offset: nestedStart.length, removed: 1, inserted: "" },
+      { offset: nestedStart.length, deleteCount: 0, insert: "z" },
+      { offset: nestedStart.length, deleteCount: 1, insert: "" },
     ],
   },
   {
     name: "adding and removing an inline element keeps the table inside or after the paragraph",
     initial: "<p>x<table></table></b></p>",
     edits: [
-      { offset: 3, removed: 0, inserted: "<b>" },
-      { offset: 3, removed: 3, inserted: "" },
+      { offset: 3, deleteCount: 0, insert: "<b>" },
+      { offset: 3, deleteCount: 3, insert: "" },
     ],
   },
   {
     name: "repairing a missing row and undoing the repair",
     initial: "<table>x<td>y<td>z</table>",
     edits: [
-      { offset: 8, removed: 0, inserted: "<tr>" },
-      { offset: 8, removed: 4, inserted: "" },
+      { offset: 8, deleteCount: 0, insert: "<tr>" },
+      { offset: 8, deleteCount: 4, insert: "" },
     ],
   },
   {
     name: "editing the first content after an explicit body end changes the issue owner",
     initial: "</body>&Tab;<div></div>",
     edits: [
-      { offset: 7, removed: 5, inserted: "x" },
-      { offset: 7, removed: 1, inserted: "&Tab;" },
+      { offset: 7, deleteCount: 5, insert: "x" },
+      { offset: 7, deleteCount: 1, insert: "&Tab;" },
     ],
   },
   {
     name: "renaming the inner heading changes whether its closing name has an issue",
     initial: "<h1><div><h2>x</h1>y</div></h3>",
     edits: [
-      { offset: 11, removed: 1, inserted: "1" },
-      { offset: 11, removed: 1, inserted: "2" },
+      { offset: 11, deleteCount: 1, insert: "1" },
+      { offset: 11, deleteCount: 1, insert: "2" },
     ],
   },
   {
     name: "adding and removing the first list item's closing tag",
     initial: "<ul><li>A<li>B</ul>",
     edits: [
-      { offset: 9, removed: 0, inserted: "</li>" },
-      { offset: 9, removed: 5, inserted: "" },
+      { offset: 9, deleteCount: 0, insert: "</li>" },
+      { offset: 9, deleteCount: 5, insert: "" },
     ],
   },
   {
     name: "removing and restoring a duplicate attribute",
     initial: "<div id=a id=b></div>",
     edits: [
-      { offset: 10, removed: 2, inserted: "class" },
-      { offset: 10, removed: 5, inserted: "ID" },
+      { offset: 10, deleteCount: 2, insert: "class" },
+      { offset: 10, deleteCount: 5, insert: "ID" },
     ],
   },
   {
     name: "exposing a closing tag inside a comment and restoring its owner",
     initial: "<x-a><x-b><!--</x-a>--></x-b></x-a></x-a>",
     edits: [
-      { offset: 10, removed: 4, inserted: "" },
-      { offset: 10, removed: 0, inserted: "<!--" },
+      { offset: 10, deleteCount: 4, insert: "" },
+      { offset: 10, deleteCount: 0, insert: "<!--" },
     ],
   },
   {
     name: "renaming both copies of a custom tag",
     initial: "<x-one>text</x-one>",
     edits: [
-      { offset: 3, removed: 3, inserted: "two" },
-      { offset: 15, removed: 3, inserted: "two" },
+      { offset: 3, deleteCount: 3, insert: "two" },
+      { offset: 15, deleteCount: 3, insert: "two" },
     ],
   },
   {
     name: "switching between RCDATA and RAWTEXT and repairing the end tag",
     initial: "<style>&amp;</style>",
     edits: [
-      { offset: 1, removed: 5, inserted: "textarea" },
-      { offset: 17, removed: 5, inserted: "textarea" },
-      { offset: 1, removed: 8, inserted: "style" },
-      { offset: 14, removed: 8, inserted: "style" },
+      { offset: 1, deleteCount: 5, insert: "textarea" },
+      { offset: 17, deleteCount: 5, insert: "textarea" },
+      { offset: 1, deleteCount: 8, insert: "style" },
+      { offset: 14, deleteCount: 8, insert: "style" },
     ],
   },
   {
     name: "repairing a quoted attribute and restoring its following element",
     initial: '<div title="x"><br></div>',
     edits: [
-      { offset: 13, removed: 1, inserted: "" },
-      { offset: 13, removed: 0, inserted: '"' },
+      { offset: 13, deleteCount: 1, insert: "" },
+      { offset: 13, deleteCount: 0, insert: '"' },
     ],
   },
   {
     name: "editing a script escape changes which end tag terminates its text",
     initial: "<script><!--><script></script><p>X</p>",
     edits: [
-      { offset: 12, removed: 0, inserted: "x" },
-      { offset: 12, removed: 1, inserted: "-" },
-      { offset: 12, removed: 1, inserted: "" },
+      { offset: 12, deleteCount: 0, insert: "x" },
+      { offset: 12, deleteCount: 1, insert: "-" },
+      { offset: 12, deleteCount: 1, insert: "" },
     ],
   },
   {
     name: "renaming image to img and back changes the element boundary",
     initial: "<image src=x><p>y</p>",
     edits: [
-      { offset: 1, removed: 5, inserted: "img" },
-      { offset: 1, removed: 3, inserted: "image" },
+      { offset: 1, deleteCount: 5, insert: "img" },
+      { offset: 1, deleteCount: 3, insert: "image" },
     ],
   },
   {
@@ -506,82 +532,82 @@ for (const { name, initial, edits } of [
     initial:
       '<math><annotation-xml encoding="text/html"><image/><br></annotation-xml></math>',
     edits: [
-      { offset: 32, removed: 9, inserted: "text/xml" },
-      { offset: 32, removed: 8, inserted: "text/html" },
+      { offset: 32, deleteCount: 9, insert: "text/xml" },
+      { offset: 32, deleteCount: 8, insert: "text/html" },
     ],
   },
   {
     name: "changing an unrelated custom closing name into an ancestor and back",
     initial: "<x-a><x-b>X</x-q>Y</x-b></x-a>",
     edits: [
-      { offset: 15, removed: 1, inserted: "a" },
-      { offset: 15, removed: 1, inserted: "q" },
+      { offset: 15, deleteCount: 1, insert: "a" },
+      { offset: 15, deleteCount: 1, insert: "q" },
     ],
   },
   {
     name: "an inserted template ends at the first closing div",
     initial: "<div><span></div>x</span></template></div>",
     edits: [
-      { offset: 5, removed: 0, inserted: "<template>" },
-      { offset: 5, removed: 10, inserted: "" },
+      { offset: 5, deleteCount: 0, insert: "<template>" },
+      { offset: 5, deleteCount: 10, insert: "" },
     ],
   },
   {
     name: "an inserted table cell ends with the outer div",
     initial: "<div><span></div>x</span></td></tr></table></div>",
     edits: [
-      { offset: 5, removed: 0, inserted: "<table><tr><td>" },
-      { offset: 5, removed: 15, inserted: "" },
+      { offset: 5, deleteCount: 0, insert: "<table><tr><td>" },
+      { offset: 5, deleteCount: 15, insert: "" },
     ],
   },
   {
     name: "entering and leaving HTML integration preserves template matching",
     initial: "<template><svg><template></template></svg></template>",
     edits: [
-      { offset: 25, removed: 0, inserted: "<foreignObject><span>" },
-      { offset: 25, removed: 21, inserted: "" },
+      { offset: 25, deleteCount: 0, insert: "<foreignObject><span>" },
+      { offset: 25, deleteCount: 21, insert: "" },
     ],
   },
   {
     name: "an inserted section ends at a custom ancestor end",
     initial: "<x-a><x-b></x-a>x</x-b></section></x-a>",
     edits: [
-      { offset: 5, removed: 0, inserted: "<section>" },
-      { offset: 5, removed: 9, inserted: "" },
+      { offset: 5, deleteCount: 0, insert: "<section>" },
+      { offset: 5, deleteCount: 9, insert: "" },
     ],
   },
   {
     name: "inserting and removing a table cell end before an omitted row and group end",
     initial: "<table><thead><tr><th>A<tbody><tr><td>B</table>",
     edits: [
-      { offset: 23, removed: 0, inserted: "</th>" },
-      { offset: 23, removed: 5, inserted: "" },
+      { offset: 23, deleteCount: 0, insert: "</th>" },
+      { offset: 23, deleteCount: 5, insert: "" },
     ],
   },
   {
     name: "editing a whitespace reference closes and reopens its column group",
     initial: "<table><colgroup>&#32;<col></table>",
     edits: [
-      { offset: 19, removed: 2, inserted: "65" },
-      { offset: 19, removed: 2, inserted: "32" },
+      { offset: 19, deleteCount: 2, insert: "65" },
+      { offset: 19, deleteCount: 2, insert: "32" },
     ],
   },
   {
     name: "repairing adjacent duplicate attributes on an end tag and undoing the repair",
     initial: '<div>A</div/id="a"ID=b />B',
     edits: [
-      { offset: 18, removed: 2, inserted: " class" },
-      { offset: 18, removed: 6, inserted: "ID" },
+      { offset: 18, deleteCount: 2, insert: " class" },
+      { offset: 18, deleteCount: 6, insert: "ID" },
     ],
   },
   {
     name: "renaming a paragraph parent into and out of a custom element name",
     initial: "<xy><p>A</xy>",
     edits: [
-      { offset: 2, removed: 0, inserted: "-" },
-      { offset: 12, removed: 0, inserted: "-" },
-      { offset: 12, removed: 1, inserted: "" },
-      { offset: 2, removed: 1, inserted: "" },
+      { offset: 2, deleteCount: 0, insert: "-" },
+      { offset: 12, deleteCount: 0, insert: "-" },
+      { offset: 12, deleteCount: 1, insert: "" },
+      { offset: 2, deleteCount: 1, insert: "" },
     ],
   },
 ]) {
@@ -590,10 +616,10 @@ for (const { name, initial, edits } of [
     let source = prefix + initial + suffix;
     let tree = incremental.parse(source);
     assert.ok(!tree.rootNode.hasError);
-    for (const { offset, removed, inserted } of edits) {
+    for (const { offset, deleteCount, insert } of edits) {
       const index = prefix.length + offset;
-      const end = index + removed;
-      const newEnd = index + inserted.length;
+      const end = index + deleteCount;
+      const newEnd = index + insert.length;
       tree.edit({
         startIndex: index,
         oldEndIndex: end,
@@ -602,7 +628,7 @@ for (const { name, initial, edits } of [
         oldEndPosition: { row: 0, column: end },
         newEndPosition: { row: 0, column: newEnd },
       });
-      source = source.slice(0, index) + inserted + source.slice(end);
+      source = source.slice(0, index) + insert + source.slice(end);
       tree = incremental.parse(source, tree);
       assert.ok(!tree.rootNode.hasError, source);
       assert.deepEqual(

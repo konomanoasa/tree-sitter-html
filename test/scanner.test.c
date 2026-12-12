@@ -48,10 +48,10 @@ typedef struct {
   const char *p;
 } Input;
 
-static bool input_eof(const TSLexer *lexer) {
+static bool mock_eof(const TSLexer *lexer) {
   return !*((const Input *)lexer)->p;
 }
-static void input_advance(TSLexer *lexer, bool skip) {
+static void mock_advance(TSLexer *lexer, bool skip) {
   (void)skip;
   Input *input = (Input *)lexer;
   assert(*input->p);
@@ -62,7 +62,7 @@ static Input source(const char *text) {
   return (
     Input
   ){.p = text,
-    .lexer = {.lookahead = *text, .advance = input_advance, .eof = input_eof}};
+    .lexer = {.lookahead = *text, .advance = mock_advance, .eof = mock_eof}};
 }
 
 static void round_trip(Scanner *s) {
