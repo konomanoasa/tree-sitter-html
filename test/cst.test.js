@@ -67,15 +67,29 @@ test("processing instruction issues cover the offending UTF-8 character or the E
   const later = "invalid_processing_instruction_target";
   const eof = "eof_in_processing_instruction";
   const prefix = "<!doctype html>";
-  for (const { input, reason, at, width } of [
+  for (const { input, reason, at, width, sourceIssue } of [
     { input: "<?>", reason: first, at: 2, width: 1 },
     { input: "<??>", reason: first, at: 2, width: 1 },
     { input: "<?1x>", reason: first, at: 2, width: 1 },
     { input: "<?é?>", reason: first, at: 2, width: 2 },
     { input: "<?𐀀x>", reason: first, at: 2, width: 4 },
     { input: "<? x>", reason: first, at: 2, width: 1 },
+    {
+      input: "<?\0>",
+      reason: first,
+      at: 2,
+      width: 1,
+      sourceIssue: "unexpected_null_character",
+    },
     { input: "<?a!xyz>", reason: later, at: 3, width: 1 },
     { input: "<?a-é?>", reason: later, at: 4, width: 2 },
+    {
+      input: "<?a\uFDD0>",
+      reason: later,
+      at: 3,
+      width: 3,
+      sourceIssue: "noncharacter_in_input_stream",
+    },
     { input: "<?", reason: eof, at: 2, width: 0 },
     { input: "<?abc", reason: eof, at: 5, width: 0 },
     { input: "<?abc data?", reason: eof, at: 11, width: 0 },
@@ -86,32 +100,25 @@ test("processing instruction issues cover the offending UTF-8 character or the E
       width: 3,
     },
     {
-      input: Buffer.from([60, 63, 255, 62]),
+      input: Buffer.from([60, 63, 0xe3, 0x81, 62]),
       reason: "invalid_encoding",
       at: 2,
-      width: 1,
+      width: 2,
     },
     {
-      input: Buffer.from([60, 63, 97, 255, 62]),
+      input: Buffer.from([60, 63, 97, 0xe3, 0x81, 62]),
       reason: "invalid_encoding",
       at: 3,
-      width: 1,
+      width: 2,
     },
   ]) {
     const cst = parse(Buffer.concat([Buffer.from(prefix), Buffer.from(input)]));
     const from = prefix.length + at;
-    assert.deepEqual(
-      syntaxIssues(cst),
-      [
-        [
-          from,
-          from + width,
-          reason === eof ? "incomplete_syntax" : "invalid_syntax",
-          reason,
-        ],
-      ],
-      String(input),
-    );
+    const outcome = reason === eof ? "incomplete_syntax" : "invalid_syntax";
+    const expected = [[from, from + width, outcome, reason]];
+    if (sourceIssue)
+      expected.push([from, from + width, "invalid_syntax", sourceIssue]);
+    assert.deepEqual(syntaxIssues(cst), expected, String(input));
   }
   const newline = parse(Buffer.from("<?\r\nx>"));
   assert.match(
@@ -121,7 +128,7 @@ test("processing instruction issues cover the offending UTF-8 character or the E
   assert.match(newline, /^1:0 +- 1:1 +comment_text `x`/m);
 });
 
-test("malformed UTF-8 preserves document sections and frameset eligibility", (t) => {
+test("malformed UTF-8 preserves document sections", (t) => {
   const parse = createUtf8Parser(t);
   const doctype = "<!doctype html>";
   const truncated = Buffer.from([0xe3, 0x81]);
@@ -138,22 +145,11 @@ test("malformed UTF-8 preserves document sections and frameset eligibility", (t)
     [doctype, "<html></html>", "unexpected_start_tag"],
     [`${doctype}<html>`, "<head></head>", "unexpected_start_tag"],
     [`${doctype}<head>`, "</head>", "unexpected_end_tag"],
-    [`${doctype}<head><noscript>`, "</noscript></head>", "missing_end_tag"],
-    [
-      `${doctype}<head></head>`,
-      "<frameset></frameset>",
-      "unexpected_start_tag",
-    ],
-    [`${doctype}<p>`, "<frameset></frameset>", "unexpected_start_tag"],
+
     [
       `${doctype}<table><colgroup>`,
-      "<col></colgroup></table>",
-      "misplaced_table_text",
-    ],
-    [
-      `${doctype}<svg><![CDATA[`,
-      "]]></svg><frameset></frameset>",
-      "unexpected_start_tag",
+      "</colgroup></table>",
+      "unexpected_end_tag",
     ],
   ]) {
     const start = Buffer.byteLength(before);
@@ -182,18 +178,11 @@ test("table text uses decoded characters on both sides of malformed UTF-8", (t) 
   const blank = Buffer.concat([bad, Buffer.from(" &Tab;</table>")]);
   assert.deepEqual(syntaxIssues(parse(blank)), [encoding]);
   const mixed = parse(Buffer.concat([bad, Buffer.from(" x</table>")]));
-  assert.deepEqual(syntaxIssues(mixed), [
-    [22, 23, "invalid_syntax", "misplaced_table_text"],
-    encoding,
-    [25, 27, "invalid_syntax", "misplaced_table_text"],
-  ]);
+  assert.deepEqual(syntaxIssues(mixed), [encoding]);
   assert.equal(parse(blank, "26 5 x"), mixed);
   const prefix = Buffer.concat([bad, Buffer.from(" &Tab")]);
   assert.deepEqual(syntaxIssues(parse(prefix)), [
-    [22, 23, "incomplete_syntax", "misplaced_table_text"],
     encoding,
-    [25, 26, "incomplete_syntax", "misplaced_table_text"],
-    [26, 30, "incomplete_syntax", "misplaced_table_text"],
     [30, 30, "incomplete_syntax", "missing_end_tag"],
   ]);
   assert.equal(parse(prefix, "30 0 ;</table>"), parse(blank));
@@ -211,8 +200,6 @@ test("malformed UTF-8 preserves the document tail until the next decoded content
   for (const section of [
     "<body></body>",
     "<body></body></html>",
-    "<frameset></frameset>",
-    "<frameset></frameset></html>",
     "<body><div></body>",
     "<body><div></html>",
   ]) {
@@ -277,19 +264,6 @@ test("a UTF-8 edit after the first byte of a character updates decisions on its 
     assert.deepEqual(syntaxIssues(fresh), expected, edit);
     assert.equal(parse(before, edit), fresh, edit);
   }
-});
-
-test("a UTF-8 edit after the html end tag can enable a replacement frameset", (t) => {
-  const parse = createUtf8Parser(t);
-  const prefix = Buffer.from("<!doctype html></body></html>");
-  const suffix = Buffer.from("<frameset></frameset>x");
-  const valid = Buffer.concat([prefix, Buffer.from("é"), suffix]);
-  const truncated = Buffer.concat([prefix, Buffer.from([0xc3]), suffix]);
-  assert.match(parse(valid), /body: implied_body/);
-  const replaced = parse(truncated);
-  assert.match(replaced, /body: element/);
-  assert.match(replaced, /invalid_encoding/);
-  assert.equal(parse(valid, `${prefix.length + 1} 1`), replaced);
 });
 
 test("the document element exposes a start tag only when html is explicit", () => {

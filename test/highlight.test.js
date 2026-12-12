@@ -16,8 +16,8 @@ function captures(source) {
     });
 }
 
-test("a legacy image name, duplicate attributes and references retain their highlight captures", () => {
-  assert.deepEqual(captures('<!doctype html><IMAGE id="x" ID=&amp;>'), [
+test("a mixed-case tag name, duplicate attributes and references retain their highlight captures", () => {
+  assert.deepEqual(captures('<!doctype html><IMAGE id="x" ID=&amp;></image>'), [
     ["keyword", "<!doctype"],
     ["constant", "html"],
     ["tag.delimiter", "<"],
@@ -32,6 +32,17 @@ test("a legacy image name, duplicate attributes and references retain their high
     ["character.special", "&"],
     ["character.special", "amp"],
     ["character.special", ";"],
+    ["tag.delimiter", ">"],
+    ["tag.delimiter", "</"],
+    ["tag", "image"],
+    ["tag.delimiter", ">"],
+  ]);
+});
+
+test("the first tag after the body retains its opening delimiter", () => {
+  assert.deepEqual(captures("</body><br>").slice(-3), [
+    ["tag.delimiter", "<"],
+    ["tag", "br"],
     ["tag.delimiter", ">"],
   ]);
 });
@@ -48,6 +59,18 @@ test("malformed composite names highlight their written parts around input error
       ["tag.attribute", "b"],
       ["tag", "x-"],
       ["tag", "y"],
+    ],
+  );
+});
+
+test("processing instructions highlight target leaves and skip input errors", () => {
+  assert.deepEqual(
+    captures("<?build data?><?\0><?name\u0001>").filter(
+      ([capture]) => capture === "keyword",
+    ),
+    [
+      ["keyword", "build"],
+      ["keyword", "name"],
     ],
   );
 });

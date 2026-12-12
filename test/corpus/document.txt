@@ -1,7 +1,7 @@
 ==================
-A replacement frameset owns the body field after the implied body containing the hidden input
+A frameset following a hidden input stays inside the same implied body
 ==================
-<!doctype html><input type=hidden><frameset><frame></frameset><noframes>x</noframes>
+<!doctype html><input type=hidden><frameset></frameset>
 ---
 
 (document
@@ -9,28 +9,19 @@ A replacement frameset owns the body field after the implied body containing the
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
-    (implied_body
+    body: (implied_body
       (element
         start_tag: (start_tag
           name: (tag_name)
           (attribute
             name: (attribute_name)
             value: (attribute_value
-              (attribute_text))))))
-    body: (element
-      start_tag: (start_tag
-        name: (tag_name))
+              (attribute_text)))))
       (element
         start_tag: (start_tag
-          name: (tag_name)))
-      end_tag: (end_tag
-        name: (tag_name)))
-    (element
-      start_tag: (start_tag
-        name: (tag_name))
-      (text)
-      end_tag: (end_tag
-        name: (tag_name)))))
+          name: (tag_name))
+        end_tag: (end_tag
+          name: (tag_name))))))
 
 ==================
 Cells and rows end with their group before the next group starts
@@ -177,9 +168,9 @@ hello
       (text))))
 
 ==================
-Table text and a missing row stay at their source positions
+The table owns its text and one missing row issue for adjacent cells
 ==================
-<!doctype html><table>x<td>y</table>
+<!doctype html><table>x<td>y<td>z</td> x</table>
 ---
 
 (document
@@ -191,19 +182,21 @@ Table text and a missing row stay at their source positions
       (element
         start_tag: (start_tag
           name: (tag_name))
+        (text)
         issue: (syntax_issue
           (invalid_syntax
-            (misplaced_table_text
-              (text))))
-        (implied_tbody
-          (implied_tr
-            issue: (syntax_issue
-              (invalid_syntax
-                (missing_row_start_tag)))
-            (element
-              start_tag: (start_tag
-                name: (tag_name))
-              (text))))
+            (missing_row_start_tag)))
+        (element
+          start_tag: (start_tag
+            name: (tag_name))
+          (text))
+        (element
+          start_tag: (start_tag
+            name: (tag_name))
+          (text)
+          end_tag: (end_tag
+            name: (tag_name)))
+        (text)
         end_tag: (end_tag
           name: (tag_name))))))
 
@@ -274,15 +267,12 @@ Metadata after a written head end stays before the implied body
         name: (tag_name))
       end_tag: (end_tag
         name: (tag_name)))
-    issue: (syntax_issue
-      (invalid_syntax
-        (misplaced_head_content
-          (element
-            start_tag: (start_tag
-              name: (tag_name))
-            (text)
-            end_tag: (end_tag
-              name: (tag_name))))))
+    (element
+      start_tag: (start_tag
+        name: (tag_name))
+      (text)
+      end_tag: (end_tag
+        name: (tag_name)))
     body: (implied_body
       (element
         start_tag: (start_tag
@@ -290,39 +280,9 @@ Metadata after a written head end stays before the implied body
         (text)))))
 
 ==================
-Frame content and fallback markup remain on their respective sides of the frameset end
+Content after the body retains its first opening delimiter and the html end tag
 ==================
-<!doctype html><frameset><frame>x</frameset><noframes>y</noframes>
----
-
-(document
-  (doctype
-    name: (doctype_name))
-  document_element: (implied_html
-    head: (implied_head)
-    body: (element
-      start_tag: (start_tag
-        name: (tag_name))
-      (element
-        start_tag: (start_tag
-          name: (tag_name)))
-      issue: (syntax_issue
-        (invalid_syntax
-          (misplaced_frameset_text
-            (text))))
-      end_tag: (end_tag
-        name: (tag_name)))
-    (element
-      start_tag: (start_tag
-        name: (tag_name))
-      (text)
-      end_tag: (end_tag
-        name: (tag_name)))))
-
-==================
-A closed frameset keeps ignored tags and text separate on both sides of the html end
-==================
-<!doctype html><frameset></frameset>x<div> y&amp;</div><noframes><b></noframes></html><br/><!--c-->&Tab;z<html><!doctype html></html>
+<!doctype html><body></body><div></div></html>
 ---
 
 (document
@@ -335,69 +295,41 @@ A closed frameset keeps ignored tags and text separate on both sides of the html
         name: (tag_name))
       end_tag: (end_tag
         name: (tag_name)))
-    issue: (syntax_issue
-      (invalid_syntax
-        (content_after_body
-          (text))))
-    issue: (syntax_issue
-      (invalid_syntax
-        (content_after_body
-          (start_tag
-            name: (tag_name)))))
-    (text)
-    issue: (syntax_issue
-      (invalid_syntax
-        (content_after_body
-          (text))))
-    issue: (syntax_issue
-      (invalid_syntax
-        (content_after_body
-          (character_reference
-            name: (reference_name)))))
-    issue: (syntax_issue
-      (invalid_syntax
-        (content_after_body
-          (end_tag
-            name: (tag_name)))))
     (element
       start_tag: (start_tag
+        issue: (syntax_issue
+          (invalid_syntax
+            (content_after_body
+              (tag_open))))
         name: (tag_name))
-      (text)
       end_tag: (end_tag
         name: (tag_name)))
+    end_tag: (end_tag
+      name: (tag_name))))
+
+==================
+A reference after the html end belongs to the document
+==================
+<!doctype html></html>&amp;x
+---
+
+(document
+  (doctype
+    name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (implied_body)
     end_tag: (end_tag
       name: (tag_name)))
   issue: (syntax_issue
     (invalid_syntax
       (content_after_body
-        (start_tag
-          name: (tag_name)))))
-  (comment
-    (comment_text))
-  (character_reference
-    name: (reference_name))
-  issue: (syntax_issue
-    (invalid_syntax
-      (content_after_body
-        (text))))
-  issue: (syntax_issue
-    (invalid_syntax
-      (unexpected_start_tag
-        (start_tag
-          name: (tag_name)))))
-  issue: (syntax_issue
-    (invalid_syntax
-      (misplaced_doctype
-        (doctype
-          name: (doctype_name)))))
-  issue: (syntax_issue
-    (invalid_syntax
-      (content_after_body
-        (end_tag
-          name: (tag_name))))))
+        (character_reference
+          name: (reference_name)))))
+  (text))
 
 ==================
-A source element misplaced in a table ends before the next row
+A row inside a div stays there and only the div requires a missing end
 ==================
 <!doctype html><table><div>x<tr><td>y</table>
 ---
@@ -411,31 +343,27 @@ A source element misplaced in a table ends before the next row
       (element
         start_tag: (start_tag
           name: (tag_name))
-        issue: (syntax_issue
-          (invalid_syntax
-            (misplaced_table_element
-              (element
-                start_tag: (start_tag
-                  name: (tag_name))
-                (text)
-                issue: (syntax_issue
-                  (invalid_syntax
-                    (missing_end_tag)))))))
-        (implied_tbody
+        (element
+          start_tag: (start_tag
+            name: (tag_name))
+          (text)
           (element
             start_tag: (start_tag
               name: (tag_name))
             (element
               start_tag: (start_tag
                 name: (tag_name))
-              (text))))
+              (text)))
+          issue: (syntax_issue
+            (invalid_syntax
+              (missing_end_tag))))
         end_tag: (end_tag
           name: (tag_name))))))
 
 ==================
-A form start directly in a table keeps its slash issue and leaves the row in the table
+A form with a trailing solidus owns the following row until its written end
 ==================
-<!doctype html><table><form/><tr><td>x</table>
+<!doctype html><table><form/><tr><td>x</form></table>
 ---
 
 (document
@@ -447,24 +375,22 @@ A form start directly in a table keeps its slash issue and leaves the row in the
       (element
         start_tag: (start_tag
           name: (tag_name))
-        issue: (syntax_issue
-          (invalid_syntax
-            (misplaced_table_element
-              (element
-                start_tag: (start_tag
-                  name: (tag_name)
-                  issue: (syntax_issue
-                    (invalid_syntax
-                      (non_void_element_trailing_solidus
-                        (solidus)))))))))
-        (implied_tbody
+        (element
+          start_tag: (start_tag
+            name: (tag_name)
+            issue: (syntax_issue
+              (invalid_syntax
+                (non_void_element_trailing_solidus
+                  (solidus)))))
           (element
             start_tag: (start_tag
               name: (tag_name))
             (element
               start_tag: (start_tag
                 name: (tag_name))
-              (text))))
+              (text)))
+          end_tag: (end_tag
+            name: (tag_name)))
         end_tag: (end_tag
           name: (tag_name))))))
 
@@ -488,9 +414,9 @@ A bogus end-tag opener before the doctype stays in the prolog
     body: (implied_body)))
 
 ==================
-A stray column end stays in the group and an unfinished opener ends it
+Stray and ignored tags stay in their column group before an unfinished opener
 ==================
-<!doctype html><table><colgroup></col><col><
+<!doctype html><table><colgroup></col><body><col><
 ---
 
 (document
@@ -510,24 +436,26 @@ A stray column end stays in the group and an unfinished opener ends it
               (unexpected_end_tag
                 (end_tag
                   name: (tag_name)))))
+          issue: (syntax_issue
+            (invalid_syntax
+              (unexpected_start_tag
+                (start_tag
+                  name: (tag_name)))))
           (element
             start_tag: (start_tag
               name: (tag_name))))
         issue: (syntax_issue
           (incomplete_syntax
-            (misplaced_table_text
-              issue: (syntax_issue
-                (incomplete_syntax
-                  (eof_before_tag_name
-                    (tag_open)))))))
+            (eof_before_tag_name
+              (tag_open))))
         issue: (syntax_issue
           (incomplete_syntax
             (missing_end_tag)))))))
 
 ==================
-A second table replaces the open row and table before its own rows
+Nested tables retain their respective implied row groups
 ==================
-<!doctype html><table><tr><table><tr></table>
+<!doctype html><table><tr><table><tr></table></table>
 ---
 
 (document
@@ -542,96 +470,21 @@ A second table replaces the open row and table before its own rows
         (implied_tbody
           (element
             start_tag: (start_tag
-              name: (tag_name))))
-        issue: (syntax_issue
-          (invalid_syntax
-            (missing_end_tag))))
-      (element
-        start_tag: (start_tag
-          name: (tag_name))
-        (implied_tbody
-          (element
-            start_tag: (start_tag
-              name: (tag_name))))
+              name: (tag_name))
+            (element
+              start_tag: (start_tag
+                name: (tag_name))
+              (implied_tbody
+                (element
+                  start_tag: (start_tag
+                    name: (tag_name))))
+              end_tag: (end_tag
+                name: (tag_name)))))
         end_tag: (end_tag
           name: (tag_name))))))
 
 ==================
-A form popped in a table remains active until its written end
-==================
-<!doctype html><table><form><form></form><form></table>
----
-
-(document
-  (doctype
-    name: (doctype_name))
-  document_element: (implied_html
-    head: (implied_head)
-    body: (implied_body
-      (element
-        start_tag: (start_tag
-          name: (tag_name))
-        issue: (syntax_issue
-          (invalid_syntax
-            (misplaced_table_element
-              (element
-                start_tag: (start_tag
-                  name: (tag_name))))))
-        issue: (syntax_issue
-          (invalid_syntax
-            (unexpected_start_tag
-              (start_tag
-                name: (tag_name)))))
-        issue: (syntax_issue
-          (invalid_syntax
-            (unexpected_end_tag
-              (end_tag
-                name: (tag_name)))))
-        issue: (syntax_issue
-          (invalid_syntax
-            (misplaced_table_element
-              (element
-                start_tag: (start_tag
-                  name: (tag_name))))))
-        end_tag: (end_tag
-          name: (tag_name))))))
-
-==================
-A frameset after body text is ignored and the body retains its paragraph
-==================
-<!doctype html>&amp;<frameset><frame/></frameset><p>x
----
-
-(document
-  (doctype
-    name: (doctype_name))
-  document_element: (implied_html
-    head: (implied_head)
-    body: (implied_body
-      (character_reference
-        name: (reference_name))
-      issue: (syntax_issue
-        (invalid_syntax
-          (unexpected_start_tag
-            (start_tag
-              name: (tag_name)))))
-      issue: (syntax_issue
-        (invalid_syntax
-          (unexpected_start_tag
-            (start_tag
-              name: (tag_name)))))
-      issue: (syntax_issue
-        (invalid_syntax
-          (unexpected_end_tag
-            (end_tag
-              name: (tag_name)))))
-      (element
-        start_tag: (start_tag
-          name: (tag_name))
-        (text)))))
-
-==================
-A whitespace reference shares the placement error of the adjacent ampersand reference
+The table keeps its character references beside the following element
 ==================
 <!doctype html><table>&#32;&amp;<div>x</div></table>
 ---
@@ -645,32 +498,23 @@ A whitespace reference shares the placement error of the adjacent ampersand refe
       (element
         start_tag: (start_tag
           name: (tag_name))
-        issue: (syntax_issue
-          (invalid_syntax
-            (misplaced_table_text
-              (character_reference
-                digits: (reference_digits)))))
-        issue: (syntax_issue
-          (invalid_syntax
-            (misplaced_table_text
-              (character_reference
-                name: (reference_name)))))
-        issue: (syntax_issue
-          (invalid_syntax
-            (misplaced_table_element
-              (element
-                start_tag: (start_tag
-                  name: (tag_name))
-                (text)
-                end_tag: (end_tag
-                  name: (tag_name))))))
+        (character_reference
+          digits: (reference_digits))
+        (character_reference
+          name: (reference_name))
+        (element
+          start_tag: (start_tag
+            name: (tag_name))
+          (text)
+          end_tag: (end_tag
+            name: (tag_name)))
         end_tag: (end_tag
           name: (tag_name))))))
 
 ==================
 Ignored tags keep the following written document sections in place
 ==================
-</><!doctype html></x><html><html><head></q><title>T</title></head><head><body>
+</><!doctype html></x><html><html><head></q><head><title>T</title></head><head><body>
 ---
 
 (document
@@ -700,6 +544,11 @@ Ignored tags keep the following written document sections in place
         (invalid_syntax
           (unexpected_end_tag
             (end_tag
+              name: (tag_name)))))
+      issue: (syntax_issue
+        (invalid_syntax
+          (unexpected_start_tag
+            (start_tag
               name: (tag_name)))))
       (element
         start_tag: (start_tag

@@ -284,18 +284,6 @@
           "named": true
         },
         {
-          "type": "element",
-          "named": true
-        },
-        {
-          "type": "end_tag",
-          "named": true
-        },
-        {
-          "type": "start_tag",
-          "named": true
-        },
-        {
           "type": "tag_open",
           "named": true
         },
@@ -515,10 +503,6 @@
           "named": true
         },
         {
-          "type": "end_tag",
-          "named": true
-        },
-        {
           "type": "processing_instruction",
           "named": true
         },
@@ -598,7 +582,7 @@
       },
       "start_tag": {
         "multiple": false,
-        "required": false,
+        "required": true,
         "types": [
           {
             "type": "start_tag",
@@ -632,23 +616,11 @@
           "named": true
         },
         {
-          "type": "end_tag",
-          "named": true
-        },
-        {
-          "type": "implied_body",
-          "named": true
-        },
-        {
           "type": "implied_colgroup",
           "named": true
         },
         {
           "type": "implied_tbody",
-          "named": true
-        },
-        {
-          "type": "implied_tr",
           "named": true
         },
         {
@@ -766,16 +738,6 @@
             "named": true
           }
         ]
-      },
-      "start_tag": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "start_tag",
-            "named": true
-          }
-        ]
       }
     },
     "children": {
@@ -784,10 +746,6 @@
       "types": [
         {
           "type": "bogus_comment",
-          "named": true
-        },
-        {
-          "type": "cdata_section",
           "named": true
         },
         {
@@ -800,22 +758,6 @@
         },
         {
           "type": "element",
-          "named": true
-        },
-        {
-          "type": "end_tag",
-          "named": true
-        },
-        {
-          "type": "implied_colgroup",
-          "named": true
-        },
-        {
-          "type": "implied_tbody",
-          "named": true
-        },
-        {
-          "type": "implied_tr",
           "named": true
         },
         {
@@ -852,16 +794,6 @@
             "named": true
           }
         ]
-      },
-      "start_tag": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "start_tag",
-            "named": true
-          }
-        ]
       }
     },
     "children": {
@@ -870,10 +802,6 @@
       "types": [
         {
           "type": "bogus_comment",
-          "named": true
-        },
-        {
-          "type": "cdata_section",
           "named": true
         },
         {
@@ -886,22 +814,6 @@
         },
         {
           "type": "element",
-          "named": true
-        },
-        {
-          "type": "end_tag",
-          "named": true
-        },
-        {
-          "type": "implied_colgroup",
-          "named": true
-        },
-        {
-          "type": "implied_tbody",
-          "named": true
-        },
-        {
-          "type": "implied_tr",
           "named": true
         },
         {
@@ -938,16 +850,6 @@
             "named": true
           }
         ]
-      },
-      "start_tag": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "start_tag",
-            "named": true
-          }
-        ]
       }
     },
     "children": {
@@ -956,10 +858,6 @@
       "types": [
         {
           "type": "bogus_comment",
-          "named": true
-        },
-        {
-          "type": "cdata_section",
           "named": true
         },
         {
@@ -972,22 +870,6 @@
         },
         {
           "type": "element",
-          "named": true
-        },
-        {
-          "type": "end_tag",
-          "named": true
-        },
-        {
-          "type": "implied_colgroup",
-          "named": true
-        },
-        {
-          "type": "implied_tbody",
-          "named": true
-        },
-        {
-          "type": "implied_tr",
           "named": true
         },
         {
@@ -1075,14 +957,6 @@
           "named": true
         },
         {
-          "type": "end_tag",
-          "named": true
-        },
-        {
-          "type": "implied_body",
-          "named": true
-        },
-        {
           "type": "processing_instruction",
           "named": true
         },
@@ -1116,16 +990,6 @@
             "named": true
           }
         ]
-      },
-      "start_tag": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "start_tag",
-            "named": true
-          }
-        ]
       }
     },
     "children": {
@@ -1134,10 +998,6 @@
       "types": [
         {
           "type": "bogus_comment",
-          "named": true
-        },
-        {
-          "type": "cdata_section",
           "named": true
         },
         {
@@ -1150,108 +1010,6 @@
         },
         {
           "type": "element",
-          "named": true
-        },
-        {
-          "type": "end_tag",
-          "named": true
-        },
-        {
-          "type": "implied_colgroup",
-          "named": true
-        },
-        {
-          "type": "implied_tbody",
-          "named": true
-        },
-        {
-          "type": "implied_tr",
-          "named": true
-        },
-        {
-          "type": "processing_instruction",
-          "named": true
-        },
-        {
-          "type": "text",
-          "named": true
-        }
-      ]
-    }
-  },
-  {
-    "type": "implied_tr",
-    "named": true,
-    "fields": {
-      "end_tag": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "end_tag",
-            "named": true
-          }
-        ]
-      },
-      "issue": {
-        "multiple": true,
-        "required": false,
-        "types": [
-          {
-            "type": "syntax_issue",
-            "named": true
-          }
-        ]
-      },
-      "start_tag": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "start_tag",
-            "named": true
-          }
-        ]
-      }
-    },
-    "children": {
-      "multiple": true,
-      "required": false,
-      "types": [
-        {
-          "type": "bogus_comment",
-          "named": true
-        },
-        {
-          "type": "cdata_section",
-          "named": true
-        },
-        {
-          "type": "character_reference",
-          "named": true
-        },
-        {
-          "type": "comment",
-          "named": true
-        },
-        {
-          "type": "element",
-          "named": true
-        },
-        {
-          "type": "end_tag",
-          "named": true
-        },
-        {
-          "type": "implied_colgroup",
-          "named": true
-        },
-        {
-          "type": "implied_tbody",
-          "named": true
-        },
-        {
-          "type": "implied_tr",
           "named": true
         },
         {
@@ -1307,38 +1065,6 @@
         },
         {
           "type": "invalid_sequence_after_doctype_name",
-          "named": true
-        },
-        {
-          "type": "mismatched_end_tag_name",
-          "named": true
-        },
-        {
-          "type": "misnested_end_tag",
-          "named": true
-        },
-        {
-          "type": "misplaced_frameset_text",
-          "named": true
-        },
-        {
-          "type": "misplaced_head_content",
-          "named": true
-        },
-        {
-          "type": "misplaced_ruby_start_tag",
-          "named": true
-        },
-        {
-          "type": "misplaced_select_start_tag",
-          "named": true
-        },
-        {
-          "type": "misplaced_table_element",
-          "named": true
-        },
-        {
-          "type": "misplaced_table_text",
           "named": true
         },
         {
@@ -1610,39 +1336,7 @@
           "named": true
         },
         {
-          "type": "mismatched_end_tag_name",
-          "named": true
-        },
-        {
-          "type": "misnested_end_tag",
-          "named": true
-        },
-        {
           "type": "misplaced_doctype",
-          "named": true
-        },
-        {
-          "type": "misplaced_frameset_text",
-          "named": true
-        },
-        {
-          "type": "misplaced_head_content",
-          "named": true
-        },
-        {
-          "type": "misplaced_ruby_start_tag",
-          "named": true
-        },
-        {
-          "type": "misplaced_select_start_tag",
-          "named": true
-        },
-        {
-          "type": "misplaced_table_element",
-          "named": true
-        },
-        {
-          "type": "misplaced_table_text",
           "named": true
         },
         {
@@ -1750,10 +1444,6 @@
           "named": true
         },
         {
-          "type": "unexpected_image_start_tag",
-          "named": true
-        },
-        {
           "type": "unexpected_null_character",
           "named": true
         },
@@ -1777,36 +1467,6 @@
     }
   },
   {
-    "type": "mismatched_end_tag_name",
-    "named": true,
-    "fields": {},
-    "children": {
-      "multiple": false,
-      "required": true,
-      "types": [
-        {
-          "type": "tag_name_text",
-          "named": true
-        }
-      ]
-    }
-  },
-  {
-    "type": "misnested_end_tag",
-    "named": true,
-    "fields": {},
-    "children": {
-      "multiple": false,
-      "required": true,
-      "types": [
-        {
-          "type": "end_tag",
-          "named": true
-        }
-      ]
-    }
-  },
-  {
     "type": "misplaced_doctype",
     "named": true,
     "fields": {},
@@ -1816,126 +1476,6 @@
       "types": [
         {
           "type": "doctype",
-          "named": true
-        }
-      ]
-    }
-  },
-  {
-    "type": "misplaced_frameset_text",
-    "named": true,
-    "fields": {
-      "issue": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "syntax_issue",
-            "named": true
-          }
-        ]
-      }
-    },
-    "children": {
-      "multiple": false,
-      "required": false,
-      "types": [
-        {
-          "type": "character_reference",
-          "named": true
-        },
-        {
-          "type": "text",
-          "named": true
-        }
-      ]
-    }
-  },
-  {
-    "type": "misplaced_head_content",
-    "named": true,
-    "fields": {},
-    "children": {
-      "multiple": false,
-      "required": true,
-      "types": [
-        {
-          "type": "element",
-          "named": true
-        }
-      ]
-    }
-  },
-  {
-    "type": "misplaced_ruby_start_tag",
-    "named": true,
-    "fields": {},
-    "children": {
-      "multiple": false,
-      "required": true,
-      "types": [
-        {
-          "type": "tag_name_text",
-          "named": true
-        }
-      ]
-    }
-  },
-  {
-    "type": "misplaced_select_start_tag",
-    "named": true,
-    "fields": {},
-    "children": {
-      "multiple": false,
-      "required": true,
-      "types": [
-        {
-          "type": "tag_name_text",
-          "named": true
-        }
-      ]
-    }
-  },
-  {
-    "type": "misplaced_table_element",
-    "named": true,
-    "fields": {},
-    "children": {
-      "multiple": false,
-      "required": true,
-      "types": [
-        {
-          "type": "element",
-          "named": true
-        }
-      ]
-    }
-  },
-  {
-    "type": "misplaced_table_text",
-    "named": true,
-    "fields": {
-      "issue": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "syntax_issue",
-            "named": true
-          }
-        ]
-      }
-    },
-    "children": {
-      "multiple": false,
-      "required": false,
-      "types": [
-        {
-          "type": "character_reference",
-          "named": true
-        },
-        {
-          "type": "text",
           "named": true
         }
       ]
@@ -2089,7 +1629,7 @@
     "named": true,
     "fields": {
       "issue": {
-        "multiple": true,
+        "multiple": false,
         "required": false,
         "types": [
           {
@@ -2098,16 +1638,6 @@
           }
         ]
       }
-    },
-    "children": {
-      "multiple": true,
-      "required": false,
-      "types": [
-        {
-          "type": "processing_target_text",
-          "named": true
-        }
-      ]
     }
   },
   {
@@ -2211,11 +1741,6 @@
     }
   },
   {
-    "type": "tag_name_text",
-    "named": true,
-    "fields": {}
-  },
-  {
     "type": "text",
     "named": true,
     "fields": {}
@@ -2290,21 +1815,6 @@
       "types": [
         {
           "type": "attribute_name_text",
-          "named": true
-        }
-      ]
-    }
-  },
-  {
-    "type": "unexpected_image_start_tag",
-    "named": true,
-    "fields": {},
-    "children": {
-      "multiple": false,
-      "required": true,
-      "types": [
-        {
-          "type": "tag_name_text",
           "named": true
         }
       ]
@@ -2583,10 +2093,6 @@
     "named": true
   },
   {
-    "type": "processing_target_text",
-    "named": true
-  },
-  {
     "type": "reference_digits",
     "named": true
   },
@@ -2596,6 +2102,10 @@
   },
   {
     "type": "solidus",
+    "named": true
+  },
+  {
+    "type": "tag_name_text",
     "named": true
   },
   {

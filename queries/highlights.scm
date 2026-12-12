@@ -79,7 +79,6 @@
   (doctype_keyword)
   (processing_target
     !issue)
-  (processing_target_text)
 ] @keyword
 
 (doctype
@@ -98,6 +97,8 @@
       "</"
       ">"
     ] @tag.delimiter)
+  (content_after_body
+    (tag_open) @tag.delimiter)
   (solidus) @tag.delimiter
 ]
 

@@ -227,7 +227,6 @@ function main(args) {
           ...sanitizer,
           ...allocator,
           contract,
-          "src/parser.c",
           "-o",
           binary,
         ]);

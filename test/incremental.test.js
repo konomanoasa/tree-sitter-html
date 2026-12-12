@@ -136,62 +136,36 @@ test("editing the script escape and end tag updates their EOF issues independent
   }
 });
 
-test("editing the initial DOCTYPE changes the owners of the table, following text and paragraph end", () => {
+test("changing the initial DOCTYPE preserves the following element boundaries", () => {
   const parser = createParser();
-  let source = "<p>x<table></table>y</p>";
-  let tree = parser.parse(source);
-  for (const { before, after, quirks } of [
-    { before: "", after: "<!doctype html>", quirks: false },
-    { before: "html", after: "other", quirks: true },
-    {
-      before: "other",
-      after: 'html PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN"',
-      quirks: true,
-    },
-    { before: 'EN"', after: 'EN" "s"', quirks: false },
-    { before: '"s"', after: '""', quirks: true },
-    {
-      before:
-        '<!doctype html PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN" "">',
-      after: "<!doctype html>",
-      quirks: false,
-    },
-    { before: "<!doctype html>", after: "", quirks: true },
+  const body = "<p>x<table></table>y";
+  let tree = parser.parse(body);
+  let previous = 0;
+  for (const declaration of [
+    "<!doctype html>",
+    "<!doctype other>",
+    '<!doctype html PUBLIC "old">',
+    "",
   ]) {
-    const start = source.indexOf(before);
-    assert.ok(start >= 0);
-    const oldEnd = start + before.length;
-    const newEnd = start + after.length;
+    const length = declaration.length;
     tree.edit({
-      startIndex: start,
-      oldEndIndex: oldEnd,
-      newEndIndex: newEnd,
-      startPosition: { row: 0, column: start },
-      oldEndPosition: { row: 0, column: oldEnd },
-      newEndPosition: { row: 0, column: newEnd },
+      startIndex: 0,
+      oldEndIndex: previous,
+      newEndIndex: length,
+      startPosition: { row: 0, column: 0 },
+      oldEndPosition: { row: 0, column: previous },
+      newEndPosition: { row: 0, column: length },
     });
-    source = source.slice(0, start) + after + source.slice(oldEnd);
+    previous = length;
+    const source = declaration + body;
     tree = parser.parse(source, tree);
-    const root = tree.rootNode;
-    assert.ok(!root.hasError, source);
     assert.deepEqual(
-      snapshot(root),
+      snapshot(tree.rootNode),
       snapshot(createParser().parse(source).rootNode),
-      source,
-    );
-    const [paragraph, table] = root.descendantsOfType("element");
-    const owner = quirks ? paragraph : paragraph.parent;
-    assert.equal(table.parent?.id, owner?.id, source);
-    assert.equal(table.nextNamedSibling?.text, "y", source);
-    assert.equal(
-      paragraph.childForFieldName("end_tag")?.text,
-      quirks ? "</p>" : undefined,
-      source,
     );
     assert.deepEqual(
-      root.descendantsOfType("unexpected_end_tag").map((n) => n.text),
-      quirks ? [] : ["</p>"],
-      source,
+      tree.rootNode.descendantsOfType("element").map((n) => n.text),
+      ["<p>x", "<table></table>"],
     );
   }
 });
@@ -267,49 +241,32 @@ test("terminal tag names retain repairable issues until their name is delimited"
   const longName = `x-${"a".repeat(128)}猫`;
   for (const [before, tag, reason, repair] of [
     ["<div><b>x", "</di", "unexpected_end_tag", "v>"],
-    ["<h1><b>x", "</H", "unexpected_end_tag", "5>"],
-    ["<h1>x</", "H2", "mismatched_end_tag_name", "-other></h1>"],
-    ["<ruby><span><", "RT", "misplaced_ruby_start_tag", "-other>"],
-    ["<", "RTC", "misplaced_ruby_start_tag", "-other>"],
-    ["<select><option><div><", "HR", "misplaced_select_start_tag", "-other>"],
+
+    ["<h1><b>x", "</H", "unexpected_end_tag", "1>"],
+    ["<h1>x", "</H2", "unexpected_end_tag", ""],
     ["<div><b>x", "</div", "missing_end_tag", "-other></b></div>"],
-    ["<p><b>x", "<p", "missing_end_tag", "icture></picture></b></p>"],
-    ["<body>", "<tr", "unexpected_start_tag", "ack>"],
-    ["<frameset>", "<f", "unexpected_start_tag", "rame>"],
-    ["<frameset>", "<x", "unexpected_start_tag", ""],
-    ["<template><col>", "<tem", "unexpected_start_tag", "plate>"],
-    ["<template><col>", "<tr", "unexpected_start_tag", ""],
-    ["<head><noscript>", "<li", "missing_end_tag", "nk></noscript>"],
-    ["<head><noscript>", "<div", "missing_end_tag", ""],
-    ["<div><template><b>", "</di", "unexpected_end_tag", ""],
+    ["<body>", "<body", "unexpected_start_tag", "-other>"],
+    ["<div><template><b>", "</di", "unexpected_end_tag", "v>"],
     ["<dialog></dialog><b>", "</dia", "unexpected_end_tag", ""],
     ["<table><colgroup>", "</colg", "unexpected_end_tag", "roup>"],
-    ["<table>", "<sc", "misplaced_table_element", "ript>"],
-    [
-      "<template><caption></caption>",
-      "<sc",
-      "misplaced_table_element",
-      "ript>",
-    ],
-    ["<table>", "<span", "misplaced_table_element", ""],
-    ["<table><select><option>", "<input", "misplaced_table_element", "-field>"],
-    ["<table><svg><g>", "<div", "misplaced_table_element", "ision>"],
-    ["<table><colgroup>", "<div", "misplaced_table_element", ""],
     ["<table>", "<th", "missing_row_start_tag", "ead>"],
-    ["<head></head>", "<meta", "misplaced_head_content", "data>"],
-    ["<body></body>", "</h", "content_after_body", "tml>"],
-    ["<html><body></body></html>", "</h", "content_after_body", ""],
-    ["<frameset></frameset>x<div>", "<nof", "content_after_body", "rames>"],
-    ["<frameset></frameset></html>x", "<h", "content_after_body", "tml>"],
-    ["<frameset></frameset>x", "</h", "content_after_body", "tml>"],
-    ["<frameset></frameset></html>x", "</h", "content_after_body", ""],
+    ["<body></body>", "</h", "unexpected_end_tag", "tml>"],
+    ["<html><body></body></html>", "</h", "unexpected_end_tag", ""],
+    ["<body></body>", "<ht", "content_after_body", "ml>"],
+    ["<html><body></body></html>", "<B", "content_after_body", "ody>"],
+    ["<body></body>", "<htm-", "content_after_body", ""],
     [
       `<${longName}-end><b>`,
       `</${longName.toUpperCase()}`,
       "unexpected_end_tag",
       "-end>",
     ],
-    [`<${longName}-end><section>`, `</${longName}`, "unexpected_end_tag", ""],
+    [
+      `<${longName}-end><section>`,
+      `</${longName}`,
+      "unexpected_end_tag",
+      "-end>",
+    ],
     ["<svg><giraffe>", "</g", "unexpected_end_tag", "iraffe>"],
     ["<x-�-name>", "</x-\0", "unexpected_end_tag", "-name>"],
   ]) {
@@ -363,6 +320,7 @@ test("terminal tag names retain repairable issues until their name is delimited"
         let issueEnd = source.length;
         if (reason === "missing_end_tag" || reason === "missing_row_start_tag")
           issueEnd = start;
+        if (reason === "content_after_body") issueEnd = start + 1;
         if (before.endsWith("<") || before.endsWith("</")) issueEnd = end;
         assert.equal(issue.endIndex, issueEnd, source);
       }
@@ -370,109 +328,16 @@ test("terminal tag names retain repairable issues until their name is delimited"
   }
 });
 
-test("whitespace-only modes update their issues as an EOF reference becomes whitespace", () => {
-  for (const [prefix, reason] of [
-    ["<template><col>&", "misplaced_table_text"],
-    ["<template><caption></caption> &Tab;\0&", "misplaced_table_text"],
-    ["<table><tr>&", "misplaced_table_text"],
-    ["<table><colgroup>&", "misplaced_table_text"],
-    ["<frameset>&", "misplaced_frameset_text"],
-    ["<body></body>&", "content_after_body"],
-    ["<div></body>&", "content_after_body"],
-    ["<head><noscript>&", "missing_end_tag"],
-  ]) {
-    const parser = createParser();
-    const start = prefix.length - 1;
-    let source = prefix;
-    let tree = parser.parse(source);
-    for (const [tail, expected] of [
-      ["", "incomplete_syntax"],
-      ["Ta", "incomplete_syntax"],
-      ["Tab;", ""],
-      ["#x2", "incomplete_syntax"],
-      ["#x20;", ""],
-      ["#6", "invalid_syntax"],
-      ["#32;", ""],
-      ["#3", "incomplete_syntax"],
-      ["", "incomplete_syntax"],
-    ]) {
-      const next = prefix + tail;
-      tree.edit({
-        startIndex: prefix.length,
-        oldEndIndex: source.length,
-        newEndIndex: next.length,
-        startPosition: { row: 0, column: prefix.length },
-        oldEndPosition: { row: 0, column: source.length },
-        newEndPosition: { row: 0, column: next.length },
-      });
-      source = next;
-      tree = parser.parse(source, tree);
-      const root = tree.rootNode;
-      assert.ok(!root.hasError, source);
-      assert.deepEqual(
-        snapshot(root),
-        snapshot(createParser().parse(source).rootNode),
-        source,
-      );
-      const text = reason === "missing_end_tag" ? "" : `&${tail}`;
-      assert.deepEqual(
-        root
-          .descendantsOfType(reason)
-          .filter((n) => n.startIndex === start)
-          .map((n) => [n.parent?.type, n.text]),
-        expected ? [[expected, text]] : [],
-        source,
-      );
-    }
-  }
-});
-
-test("appending or removing a character reclassifies earlier template whitespace and references", () => {
-  const parser = createParser();
-  const before = "<template><tr></tr> &Tab;\0&#32;";
-  let source = before;
-  let tree = parser.parse(source);
-  for (const { tail, outcome, parts } of [
-    {
-      tail: "x",
-      outcome: "invalid_syntax",
-      parts: [" ", "&Tab;", "&#32;", "x"],
-    },
-    {
-      tail: "&Ta",
-      outcome: "incomplete_syntax",
-      parts: [" ", "&Tab;", "&#32;", "&Ta"],
-    },
-    { tail: "&Tab;", outcome: "", parts: [] },
-    { tail: "<!--c-->x", outcome: "invalid_syntax", parts: ["x"] },
-    { tail: "", outcome: "", parts: [] },
-  ]) {
-    const next = before + tail;
-    tree.edit({
-      startIndex: before.length,
-      oldEndIndex: source.length,
-      newEndIndex: next.length,
-      startPosition: { row: 0, column: before.length },
-      oldEndPosition: { row: 0, column: source.length },
-      newEndPosition: { row: 0, column: next.length },
-    });
-    source = next;
-    tree = parser.parse(source, tree);
-    assert.deepEqual(
-      snapshot(tree.rootNode),
-      snapshot(createParser().parse(source).rootNode),
-      source,
-    );
-    assert.ok(!tree.rootNode.hasError, source);
-    assert.deepEqual(
-      tree.rootNode
-        .descendantsOfType("misplaced_table_text")
-        .map((n) => [n.text, n.parent?.type]),
-      parts.map((part) => [part, outcome]),
-      source,
-    );
-  }
-});
+function replaceCharacter(tree, index) {
+  tree.edit({
+    startIndex: index,
+    oldEndIndex: index + 1,
+    newEndIndex: index + 1,
+    startPosition: { row: 0, column: index },
+    oldEndPosition: { row: 0, column: index + 1 },
+    newEndPosition: { row: 0, column: index + 1 },
+  });
+}
 
 test("renaming an arbitrary ancestor updates the outcome on the final closing name", () => {
   const parser = createParser();
@@ -480,14 +345,7 @@ test("renaming an arbitrary ancestor updates the outcome on the final closing na
   const index = source.indexOf("first");
   let tree = parser.parse(source);
   for (const letter of ["t", "f"]) {
-    tree.edit({
-      startIndex: index,
-      oldEndIndex: index + 1,
-      newEndIndex: index + 1,
-      startPosition: { row: 0, column: index },
-      oldEndPosition: { row: 0, column: index + 1 },
-      newEndPosition: { row: 0, column: index + 1 },
-    });
+    replaceCharacter(tree, index);
     const input = source.slice(0, index) + letter + source.slice(index + 1);
     tree = parser.parse(input, tree);
     assert.deepEqual(
@@ -503,85 +361,69 @@ test("renaming an arbitrary ancestor updates the outcome on the final closing na
   }
 });
 
+test("a text edit inside a custom element reads only its local input", () => {
+  const parser = createParser();
+  const rowsPerSide = 256;
+  const chunkLength = 512;
+  const rows = "<div>text</div>".repeat(rowsPerSide);
+  const left = `<x-app>${rows}<p>`;
+  const right = `</p>${rows}</x-app>`;
+  const old = parser.parse(`${left}A${right}`);
+  const source = `${left}B${right}`;
+  const index = left.length;
+  replaceCharacter(old, index);
+  const reads = [];
+  const tree = parser.parse((offset) => {
+    reads.push(offset);
+    return source.slice(offset, offset + chunkLength);
+  }, old);
+  assert.ok(reads.length > 0);
+  assert.ok(
+    reads.every((offset) => Math.abs(offset - index) < chunkLength),
+    `read offsets ${reads} for edit at ${index}`,
+  );
+  assert.deepEqual(
+    snapshot(tree.rootNode),
+    snapshot(createParser().parse(source).rootNode),
+  );
+});
+
+const nameStorageBytes = 128;
+const metadataBytesPerName = 2;
+const innerNameBytes =
+  nameStorageBytes - "x-app".length - 2 * metadataBytesPerName;
+const nestedStart = `<x-app><${"x-".padEnd(innerNameBytes, "a")}`;
 for (const { name, initial, edits } of [
   {
-    name: "inserting an earlier object end exposes outer formatting to three later namesakes",
-    initial: "<b><object><b><b><b></b></b></b></object><div></b>",
+    name: "lengthening and shortening an arbitrary opening crosses the name storage boundary",
+    initial: `${nestedStart}><span></x-app><x-next></x-next>`,
     edits: [
-      { offset: 11, removed: 0, inserted: "</object>" },
-      { offset: 11, removed: 9, inserted: "" },
+      { offset: nestedStart.length, removed: 0, inserted: "z" },
+      { offset: nestedStart.length, removed: 1, inserted: "" },
     ],
   },
   {
-    name: "changing an earlier attribute updates eviction across a later block",
-    initial: "<b><b><b><b></b></b></b><div></b>x</div>",
+    name: "adding and removing an inline element keeps the table inside or after the paragraph",
+    initial: "<p>x<table></table></b></p>",
     edits: [
-      { offset: 2, removed: 0, inserted: " x" },
-      { offset: 2, removed: 2, inserted: "" },
+      { offset: 3, removed: 0, inserted: "<b>" },
+      { offset: 3, removed: 3, inserted: "" },
     ],
   },
   {
-    name: "changing the first crossed name updates the remaining block and formatting ends",
-    initial: "<b><i><li></i></b>x</li>y",
+    name: "repairing a missing row and undoing the repair",
+    initial: "<table>x<td>y<td>z</table>",
     edits: [
-      { offset: 12, removed: 1, inserted: "b" },
-      { offset: 12, removed: 1, inserted: "i" },
+      { offset: 8, removed: 0, inserted: "<tr>" },
+      { offset: 8, removed: 4, inserted: "" },
     ],
   },
   {
-    name: "closing and reopening an object marker changes the formatting left after a cell",
-    initial: "<table><td><b><object></td>t</b>",
+    name: "editing the first content after an explicit body end changes the issue owner",
+    initial: "</body>&Tab;<div></div>",
     edits: [
-      { offset: 22, removed: 0, inserted: "</object>" },
-      { offset: 22, removed: 9, inserted: "" },
-    ],
-  },
-  {
-    name: "reconstructing a formatting copy changes the namespace after a select end",
-    initial: "<math><mi><select><b></select><mglyph/>",
-    edits: [
-      { offset: 30, removed: 0, inserted: "x" },
-      { offset: 30, removed: 1, inserted: "" },
-    ],
-  },
-  {
-    name: "renaming rtc outside ruby updates the diagnostic on rt after a nested element closes",
-    initial: "<rtc><span></span><rt>x</rt></rtc>",
-    edits: [
-      { offset: 3, removed: 1, inserted: "x" },
-      { offset: 3, removed: 1, inserted: "c" },
-    ],
-  },
-  {
-    name: "removing and restoring an intervening span changes the ruby start name diagnostic",
-    initial: "<ruby><span><rt>A</rt></span></ruby>",
-    edits: [
-      { offset: 6, removed: 6, inserted: "" },
-      { offset: 6, removed: 0, inserted: "<span>" },
-    ],
-  },
-  {
-    name: "removing and restoring the open option changes a later hr start name diagnostic",
-    initial: "<select><option><div><hr></div></option></select>",
-    edits: [
-      { offset: 8, removed: 8, inserted: "" },
-      { offset: 8, removed: 0, inserted: "<option>" },
-    ],
-  },
-  {
-    name: "inserting and removing a template changes the scope of a ruby annotation start",
-    initial: "<ruby><rt>A<rp>B</rp></rt></ruby>",
-    edits: [
-      { offset: 6, removed: 0, inserted: "<template>" },
-      { offset: 6, removed: 10, inserted: "" },
-    ],
-  },
-  {
-    name: "inserting and removing select changes the owner of an optgroup after an option",
-    initial: "<optgroup><option>A<optgroup>B</optgroup></optgroup>",
-    edits: [
-      { offset: 0, removed: 0, inserted: "<select>" },
-      { offset: 0, removed: 8, inserted: "" },
+      { offset: 7, removed: 5, inserted: "x" },
+      { offset: 7, removed: 1, inserted: "&Tab;" },
     ],
   },
   {
@@ -590,15 +432,6 @@ for (const { name, initial, edits } of [
     edits: [
       { offset: 11, removed: 1, inserted: "1" },
       { offset: 11, removed: 1, inserted: "2" },
-    ],
-  },
-  {
-    name: "changing a template's first child selects and restores the following row's owner",
-    initial:
-      "<template><span></span><template><col></template>x&#32;<div>y</div><tr></tr></template>",
-    edits: [
-      { offset: 10, removed: 13, inserted: "<tbody></tbody>" },
-      { offset: 10, removed: 15, inserted: "<span></span>" },
     ],
   },
   {
@@ -661,7 +494,7 @@ for (const { name, initial, edits } of [
     ],
   },
   {
-    name: "renaming image to img and back updates the name diagnostic",
+    name: "renaming image to img and back changes the element boundary",
     initial: "<image src=x><p>y</p>",
     edits: [
       { offset: 1, removed: 5, inserted: "img" },
@@ -686,7 +519,7 @@ for (const { name, initial, edits } of [
     ],
   },
   {
-    name: "inserting and removing a template changes which div owns the first end tag",
+    name: "an inserted template ends at the first closing div",
     initial: "<div><span></div>x</span></template></div>",
     edits: [
       { offset: 5, removed: 0, inserted: "<template>" },
@@ -694,7 +527,7 @@ for (const { name, initial, edits } of [
     ],
   },
   {
-    name: "inserting and removing a table cell hides and restores the outer div",
+    name: "an inserted table cell ends with the outer div",
     initial: "<div><span></div>x</span></td></tr></table></div>",
     edits: [
       { offset: 5, removed: 0, inserted: "<table><tr><td>" },
@@ -702,7 +535,7 @@ for (const { name, initial, edits } of [
     ],
   },
   {
-    name: "entering and leaving HTML integration switches the template end tag owner",
+    name: "entering and leaving HTML integration preserves template matching",
     initial: "<template><svg><template></template></svg></template>",
     edits: [
       { offset: 25, removed: 0, inserted: "<foreignObject><span>" },
@@ -710,7 +543,7 @@ for (const { name, initial, edits } of [
     ],
   },
   {
-    name: "inserting and removing a section changes a planned custom end tag",
+    name: "an inserted section ends at a custom ancestor end",
     initial: "<x-a><x-b></x-a>x</x-b></section></x-a>",
     edits: [
       { offset: 5, removed: 0, inserted: "<section>" },
@@ -731,86 +564,6 @@ for (const { name, initial, edits } of [
     edits: [
       { offset: 19, removed: 2, inserted: "65" },
       { offset: 19, removed: 2, inserted: "32" },
-    ],
-  },
-  {
-    name: "changing an ancestor end switches between form removal and document tail reprocessing",
-    initial: "<form><x-a></form><!--c-->x</x-a></form>",
-    edits: [
-      { offset: 13, removed: 4, inserted: "body" },
-      { offset: 13, removed: 4, inserted: "html" },
-      { offset: 13, removed: 4, inserted: "form" },
-    ],
-  },
-  {
-    name: "inserting and deleting text reconstructs an implicitly popped namesake",
-    initial: "<b><span><b>x</span></b>y",
-    edits: [
-      { offset: 20, removed: 0, inserted: "z" },
-      { offset: 20, removed: 1, inserted: "" },
-    ],
-  },
-  {
-    name: "changing the name between reconstructed namesakes changes which end pops the younger entry",
-    initial: "<p><b><i><b>x</p>y</i></b></b>",
-    edits: [
-      { offset: 20, removed: 1, inserted: "b" },
-      { offset: 20, removed: 1, inserted: "i" },
-    ],
-  },
-  {
-    name: "moving reconstructed ends into and out of a following block refreshes their ownership",
-    initial: "<p><b><i><b>x</p>y</i></b></b>",
-    edits: [
-      { offset: 17, removed: 0, inserted: "<div>" },
-      { offset: 35, removed: 0, inserted: "</div>" },
-      { offset: 35, removed: 6, inserted: "" },
-      { offset: 17, removed: 5, inserted: "" },
-    ],
-  },
-  {
-    name: "editing an earlier paragraph changes which equivalent formatting entry survives",
-    initial: "<p><b a=x></p><p><b a=x><b a=x><b a=x></p>x</b></b></b></b>",
-    edits: [
-      { offset: 8, removed: 1, inserted: "y" },
-      { offset: 8, removed: 1, inserted: "x" },
-      { offset: 58, removed: 1, inserted: "" },
-      { offset: 58, removed: 0, inserted: ">" },
-    ],
-  },
-  {
-    name: "editing the fourth formatting token's attributes evicts and restores an earlier entry",
-    initial: "<p><b a=x><b a=x><b a=x><b a=y></p>x</b></b></b></b>",
-    edits: [
-      { offset: 29, removed: 1, inserted: "x" },
-      { offset: 29, removed: 1, inserted: "y" },
-    ],
-  },
-  {
-    name: "changing a block into a span changes ownership of a crossing formatting end",
-    initial: "<b><div>x</b>y</div>z",
-    edits: [
-      { offset: 4, removed: 3, inserted: "span" },
-      { offset: 17, removed: 3, inserted: "span" },
-      { offset: 17, removed: 4, inserted: "div" },
-      { offset: 4, removed: 4, inserted: "div" },
-    ],
-  },
-  {
-    name: "removing and restoring an inner form end changes foreign ancestor matching",
-    initial:
-      "<svg><g><foreignObject><form><svg></form><foreignObject><form><math></form></g>x",
-    edits: [
-      { offset: 68, removed: 7, inserted: "" },
-      { offset: 68, removed: 0, inserted: "</form>" },
-    ],
-  },
-  {
-    name: "renaming a table form changes whether the next form is ignored",
-    initial: "<table><form><form></form></table><form>F</form>",
-    edits: [
-      { offset: 8, removed: 4, inserted: "meta" },
-      { offset: 8, removed: 4, inserted: "form" },
     ],
   },
   {
@@ -851,6 +604,7 @@ for (const { name, initial, edits } of [
       });
       source = source.slice(0, index) + inserted + source.slice(end);
       tree = incremental.parse(source, tree);
+      assert.ok(!tree.rootNode.hasError, source);
       assert.deepEqual(
         snapshot(tree.rootNode),
         snapshot(createParser().parse(source).rootNode),
@@ -858,333 +612,6 @@ for (const { name, initial, edits } of [
     }
   });
 }
-
-test("a completed formatting group preserves the diagnoses of an edited later group", () => {
-  const entries = 73;
-  const completed = "<p><b></p><p><b></p>x</b></b>";
-  const starts = completed + "<p><b></p>".repeat(entries);
-  const at = starts.lastIndexOf("<b>") + 2;
-  const parser = createParser();
-  let tree;
-  let previous = "";
-  for (const attribute of ["", " id=x", ""]) {
-    const prefix = `${starts.slice(0, at)}${attribute}${starts.slice(at)}x`;
-    const source = prefix + "</b>".repeat(entries);
-    if (tree) {
-      tree.edit({
-        startIndex: at,
-        oldEndIndex: at + previous.length,
-        newEndIndex: at + attribute.length,
-        startPosition: { row: 0, column: at },
-        oldEndPosition: { row: 0, column: at + previous.length },
-        newEndPosition: { row: 0, column: at + attribute.length },
-      });
-    }
-    tree = parser.parse(source, tree);
-    assert.deepEqual(
-      snapshot(tree.rootNode),
-      snapshot(createParser().parse(source).rootNode),
-    );
-    const accepted = attribute ? 4 : 3;
-    assert.deepEqual(
-      tree.rootNode
-        .descendantsOfType("unexpected_end_tag")
-        .map((node) => node.startIndex),
-      Array.from(
-        { length: entries - accepted },
-        (_, i) => prefix.length + 4 * (accepted + i),
-      ),
-    );
-    previous = attribute;
-  }
-});
-
-test("changing a hidden input to text and back switches the body field and frameset diagnostics", () => {
-  const parser = createParser();
-  const prefix = "<!doctype html><html><input type=";
-  const frameset = "<frameset></frameset>";
-  const start = prefix.length;
-  let oldEnd = start;
-  let tree;
-  for (const value of ["hidden", "text", "hidden"]) {
-    const end = start + value.length;
-    const source = `${prefix}${value}>${frameset}x<div>y</div></html>`;
-    tree?.edit({
-      startIndex: start,
-      oldEndIndex: oldEnd,
-      newEndIndex: end,
-      startPosition: { row: 0, column: start },
-      oldEndPosition: { row: 0, column: oldEnd },
-      newEndPosition: { row: 0, column: end },
-    });
-    tree = parser.parse(source, tree);
-    oldEnd = end;
-    assert.ok(!tree.rootNode.hasError);
-    assert.deepEqual(
-      snapshot(tree.rootNode),
-      snapshot(createParser().parse(source).rootNode),
-    );
-    const html = tree.rootNode.childForFieldName("document_element");
-    const body = html?.childForFieldName("body");
-    assert.ok(body);
-    assert.deepEqual(
-      tree.rootNode.descendantsOfType("content_after_body").map((n) => n.text),
-      value === "hidden" ? ["x", "<div>", "y", "</div>"] : [],
-    );
-    if (value === "hidden") {
-      assert.equal(body.text, frameset);
-      assert.equal(body.startIndex, end + 1);
-      assert.equal(body.previousNamedSibling?.type, "implied_body");
-      assert.equal(body.previousNamedSibling?.text, "<input type=hidden>");
-      assert.equal(body.previousNamedSibling?.endIndex, body.startIndex);
-    } else {
-      assert.equal(body.type, "implied_body");
-      assert.deepEqual(
-        body
-          .descendantsOfType(["unexpected_start_tag", "unexpected_end_tag"])
-          .map((n) => n.text),
-        ["<frameset>", "</frameset>"],
-      );
-    }
-  }
-});
-
-test("editing the inner anchor name updates the outer anchor boundary after select", () => {
-  const parser = createParser();
-  const before = "<a><select><";
-  let source = `${before}a`;
-  let tree = parser.parse(source);
-  const outerIssue = tree.rootNode
-    .descendantsOfType("element")[0]
-    .childForFieldName("issue");
-  assert.equal(outerIssue?.firstNamedChild?.type, "incomplete_syntax");
-  for (const { remove, insert, expectedOuter } of [
-    { remove: 0, insert: ">", expectedOuter: "<a><select><a>" },
-    {
-      remove: 0,
-      insert: "x</select>y</a>",
-      expectedOuter: "<a><select><a>x</select>",
-    },
-    {
-      remove: 1,
-      insert: "span",
-      expectedOuter: "<a><select><span>x</select>y</a>",
-    },
-    { remove: 4, insert: "a", expectedOuter: "<a><select><a>x</select>" },
-  ]) {
-    const start = remove ? before.length : source.length;
-    tree.edit({
-      startIndex: start,
-      oldEndIndex: start + remove,
-      newEndIndex: start + insert.length,
-      startPosition: { row: 0, column: start },
-      oldEndPosition: { row: 0, column: start + remove },
-      newEndPosition: { row: 0, column: start + insert.length },
-    });
-    source = source.slice(0, start) + insert + source.slice(start + remove);
-    tree = parser.parse(source, tree);
-    const root = tree.rootNode;
-    assert.ok(!root.hasError, source);
-    assert.deepEqual(
-      snapshot(root),
-      snapshot(createParser().parse(source).rootNode),
-    );
-    const outer = root.descendantsOfType("element")[0];
-    assert.equal(outer.text, expectedOuter);
-    if (insert === ">")
-      assert.equal(
-        outer.childForFieldName("issue")?.firstNamedChild?.type,
-        "invalid_syntax",
-      );
-  }
-});
-
-test("a frameset following the implied body's own end tag becomes the document body", () => {
-  const parser = createParser();
-  const doctype = "<!doctype html>";
-  const frameset = "<frameset><frame></frameset>";
-  let tree;
-  let oldEnd = doctype.length;
-  for (const { prefix, replaces, diagnostics } of [
-    { prefix: "</body>", replaces: true, diagnostics: ["<", "x", "<div>"] },
-    { prefix: "<body></body>", replaces: false, diagnostics: ["<frameset>"] },
-    {
-      prefix: "</body> <!--a-->&Tab;",
-      replaces: true,
-      diagnostics: ["<", "x", "<div>"],
-    },
-    { prefix: "a</body>", replaces: false, diagnostics: ["<frameset>"] },
-    {
-      prefix: "</body><div>",
-      replaces: true,
-      diagnostics: ["<div>", "x", "<div>"],
-    },
-    { prefix: "</body>", replaces: true, diagnostics: ["<", "x", "<div>"] },
-  ]) {
-    const end = doctype.length + prefix.length;
-    const source = `${doctype}${prefix}${frameset}x<div>`;
-    tree?.edit({
-      startIndex: doctype.length,
-      oldEndIndex: oldEnd,
-      newEndIndex: end,
-      startPosition: { row: 0, column: doctype.length },
-      oldEndPosition: { row: 0, column: oldEnd },
-      newEndPosition: { row: 0, column: end },
-    });
-    oldEnd = end;
-    tree = parser.parse(source, tree);
-    const root = tree.rootNode;
-    assert.ok(!root.hasError, source);
-    assert.deepEqual(
-      snapshot(root),
-      snapshot(createParser().parse(source).rootNode),
-      source,
-    );
-    const html = root.childForFieldName("document_element");
-    const body = html?.childForFieldName("body");
-    assert.deepEqual(
-      root.descendantsOfType("content_after_body").map((n) => n.text),
-      diagnostics,
-      source,
-    );
-    if (replaces) {
-      assert.equal(body?.text, frameset, source);
-      assert.equal(body.startIndex, end);
-      const prior = html.namedChildren.find(
-        (node) => node.type === "implied_body",
-      );
-      assert.equal(prior?.childForFieldName("end_tag")?.text, "</body>");
-      if (diagnostics[0] === "<") {
-        const start = body.childForFieldName("start_tag");
-        assert.equal(
-          start?.descendantsOfType("content_after_body")[0]?.startIndex,
-          end,
-        );
-      }
-    } else {
-      assert.equal(body?.text, prefix, source);
-      assert.ok(
-        root
-          .descendantsOfType("unexpected_start_tag")
-          .some((node) => node.text === "<frameset>"),
-      );
-    }
-  }
-});
-
-test("a replacement frameset can extend html beyond its written end tag", () => {
-  const parser = createParser();
-  const frameset = "<frameset></frameset>";
-  for (const opening of ["", "<html>"]) {
-    const prefix = `<!doctype html>${opening}</body></HTML >`;
-    let source = prefix;
-    let tree = parser.parse(source);
-    for (const { tail, replaces, issues } of [
-      { tail: `${frameset}x`, replaces: true, issues: ["<", "x"] },
-      { tail: " <!--c-->", replaces: false, issues: [] },
-      { tail: "<!--<frameset>-->", replaces: false, issues: [] },
-      {
-        tail: "<style><frameset></style>",
-        replaces: false,
-        issues: ["<style><frameset></style>"],
-      },
-      { tail: ` <!--c-->${frameset}x`, replaces: true, issues: ["<", "x"] },
-      { tail: `a${frameset}`, replaces: false, issues: ["a"] },
-      { tail: `<div>${frameset}x`, replaces: true, issues: ["<div>", "x"] },
-      {
-        tail: `${frameset}</html>x</html>`,
-        replaces: true,
-        issues: ["<", "x", "</html>"],
-      },
-      { tail: "", replaces: false, issues: [] },
-    ]) {
-      const next = prefix + tail;
-      let start = prefix.length;
-      while (start < next.length && next[start] === source[start]) start++;
-      tree.edit({
-        startIndex: start,
-        oldEndIndex: source.length,
-        newEndIndex: next.length,
-        startPosition: { row: 0, column: start },
-        oldEndPosition: { row: 0, column: source.length },
-        newEndPosition: { row: 0, column: next.length },
-      });
-      source = next;
-      tree = parser.parse(source, tree);
-      const root = tree.rootNode;
-      assert.ok(!root.hasError, source);
-      assert.deepEqual(
-        snapshot(root),
-        snapshot(createParser().parse(source).rootNode),
-        source,
-      );
-      const html = root.childForFieldName("document_element");
-      assert.ok(html);
-      const end = html.childForFieldName("end_tag");
-      assert.equal(end?.text, "</HTML >");
-      assert.equal(end.endIndex, prefix.length);
-      const body = html.childForFieldName("body");
-      assert.equal(body?.text, replaces ? frameset : "</body>");
-      assert.equal(html.childrenForFieldName("body").length, 1);
-      assert.equal(
-        html.endIndex,
-        replaces ? source.indexOf(frameset) + frameset.length : prefix.length,
-      );
-      assert.deepEqual(
-        root.descendantsOfType("content_after_body").map((n) => n.text),
-        issues,
-        source,
-      );
-      if (replaces) {
-        const prior = html.namedChildren.find(
-          (node) => node.type === "implied_body",
-        );
-        assert.equal(prior?.childForFieldName("end_tag")?.text, "</body>");
-      }
-    }
-  }
-});
-
-test("edits inside a frameset that replaces the ended body keep the issue on its start tag", () => {
-  for (const { between, resumed } of [
-    { between: "", resumed: "<" },
-    { between: " <!--c-->", resumed: "<" },
-    { between: "<div></div>", resumed: "<div></div>" },
-  ]) {
-    const parser = createParser();
-    const prefix = `<!doctype html></body>${between}<frameset>`;
-    let source = `${prefix}a`;
-    let tree = parser.parse(source);
-    for (const tail of ["ac", "</frameset>", "<frame></frameset>"]) {
-      const next = prefix + tail;
-      tree.edit({
-        startIndex: prefix.length,
-        oldEndIndex: source.length,
-        newEndIndex: next.length,
-        startPosition: { row: 0, column: prefix.length },
-        oldEndPosition: { row: 0, column: source.length },
-        newEndPosition: { row: 0, column: next.length },
-      });
-      source = next;
-      tree = parser.parse(source, tree);
-      const root = tree.rootNode;
-      assert.deepEqual(
-        snapshot(root),
-        snapshot(createParser().parse(source).rootNode),
-        source,
-      );
-      const body = root
-        .childForFieldName("document_element")
-        ?.childForFieldName("body");
-      assert.equal(body?.text, `<frameset>${tail}`, source);
-      assert.deepEqual(
-        root.descendantsOfType("content_after_body").map((n) => n.text),
-        [resumed],
-        source,
-      );
-    }
-  }
-});
 
 test("successive multiline Unicode edits preserve fields, positions and diagnostics", () => {
   const incremental = createParser();

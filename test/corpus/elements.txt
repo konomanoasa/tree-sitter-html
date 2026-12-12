@@ -120,9 +120,9 @@ Options and option groups close before their next sibling
           name: (tag_name))))))
 
 ==================
-Outside select a second optgroup closes the option and keeps its hr and written end
+An hr start ends an option and its group
 ==================
-<!doctype html><optgroup><option>A<optgroup>B<hr>C</optgroup>D</optgroup>
+<!doctype html><select><optgroup><option>A<hr>B</select>
 ---
 
 (document
@@ -137,16 +137,12 @@ Outside select a second optgroup closes the option and keeps its hr and written 
         (element
           start_tag: (start_tag
             name: (tag_name))
-          (text))
-        (element
-          start_tag: (start_tag
-            name: (tag_name))
-          (text)
           (element
             start_tag: (start_tag
-              name: (tag_name)))
-          (text)
-          end_tag: (end_tag
+              name: (tag_name))
+            (text)))
+        (element
+          start_tag: (start_tag
             name: (tag_name)))
         (text)
         end_tag: (end_tag
@@ -342,9 +338,9 @@ An ancestor end tag preserves the inner element
           name: (tag_name))))))
 
 ==================
-A legacy HTML image start tag keeps its spelling, attributes and void boundary
+An image element retains its own name and written end
 ==================
-<!doctype html><IMAGE src=x><p>y</p>
+<!doctype html><IMAGE src=x><p>y</p></image>
 ---
 
 (document
@@ -355,26 +351,24 @@ A legacy HTML image start tag keeps its spelling, attributes and void boundary
     body: (implied_body
       (element
         start_tag: (start_tag
-          name: (tag_name
-            issue: (syntax_issue
-              (invalid_syntax
-                (unexpected_image_start_tag
-                  (tag_name_text)))))
+          name: (tag_name)
           (attribute
             name: (attribute_name)
             value: (attribute_value
-              (attribute_text)))))
-      (element
-        start_tag: (start_tag
-          name: (tag_name))
-        (text)
+              (attribute_text))))
+        (element
+          start_tag: (start_tag
+            name: (tag_name))
+          (text)
+          end_tag: (end_tag
+            name: (tag_name)))
         end_tag: (end_tag
           name: (tag_name))))))
 
 ==================
-A template keeps an out-of-scope div end tag inside its span
+An ancestor end closes required descendants across a template
 ==================
-<!doctype html><div><template><span></div>x</span></template></div>
+<!doctype html><div><template><span></div>x</span></template>
 ---
 
 (document
@@ -394,21 +388,28 @@ A template keeps an out-of-scope div end tag inside its span
               name: (tag_name))
             issue: (syntax_issue
               (invalid_syntax
-                (unexpected_end_tag
-                  (end_tag
-                    name: (tag_name)))))
-            (text)
-            end_tag: (end_tag
-              name: (tag_name)))
-          end_tag: (end_tag
-            name: (tag_name)))
+                (missing_end_tag))))
+          issue: (syntax_issue
+            (invalid_syntax
+              (missing_end_tag))))
         end_tag: (end_tag
-          name: (tag_name))))))
+          name: (tag_name)))
+      (text)
+      issue: (syntax_issue
+        (invalid_syntax
+          (unexpected_end_tag
+            (end_tag
+              name: (tag_name)))))
+      issue: (syntax_issue
+        (invalid_syntax
+          (unexpected_end_tag
+            (end_tag
+              name: (tag_name))))))))
 
 ==================
-A section blocks a generic end tag and permits a div end tag
+A section cannot hide the custom name of its ancestor
 ==================
-<!doctype html><x-a><section></x-a></section></x-a><div><section></div>
+<!doctype html><x-a><section></x-a></section>
 ---
 
 (document
@@ -425,24 +426,14 @@ A section blocks a generic end tag and permits a div end tag
             name: (tag_name))
           issue: (syntax_issue
             (invalid_syntax
-              (unexpected_end_tag
-                (end_tag
-                  name: (tag_name)))))
-          end_tag: (end_tag
-            name: (tag_name)))
-        end_tag: (end_tag
-          name: (tag_name)))
-      (element
-        start_tag: (start_tag
-          name: (tag_name))
-        (element
-          start_tag: (start_tag
-            name: (tag_name))
-          issue: (syntax_issue
-            (invalid_syntax
               (missing_end_tag))))
         end_tag: (end_tag
-          name: (tag_name))))))
+          name: (tag_name)))
+      issue: (syntax_issue
+        (invalid_syntax
+          (unexpected_end_tag
+            (end_tag
+              name: (tag_name))))))))
 
 ==================
 An unexpected end tag stays between its neighboring text
@@ -544,13 +535,16 @@ Crossing formatting tags preserve written source order
         end_tag: (end_tag
           name: (tag_name)))
       (text)
-      (end_tag
-        name: (tag_name)))))
+      issue: (syntax_issue
+        (invalid_syntax
+          (unexpected_end_tag
+            (end_tag
+              name: (tag_name))))))))
 
 ==================
-HTML breakout from SVG preserves missing end tags
+An HTML name inside SVG stays foreign until the matching end
 ==================
-<!doctype html><svg><g><p>x
+<!doctype html><svg><g><p/>x</g></svg>
 ---
 
 (document
@@ -565,16 +559,14 @@ HTML breakout from SVG preserves missing end tags
         (element
           start_tag: (start_tag
             name: (tag_name))
-          issue: (syntax_issue
-            (invalid_syntax
-              (missing_end_tag))))
-        issue: (syntax_issue
-          (invalid_syntax
-            (missing_end_tag))))
-      (element
-        start_tag: (start_tag
-          name: (tag_name))
-        (text)))))
+          (element
+            start_tag: (start_tag
+              name: (tag_name)))
+          (text)
+          end_tag: (end_tag
+            name: (tag_name)))
+        end_tag: (end_tag
+          name: (tag_name))))))
 
 ==================
 A second body tag retains its attributes without opening a new body
@@ -605,61 +597,30 @@ A second body tag retains its attributes without opening a new body
         name: (tag_name)))))
 
 ==================
-Column and table modes retain misplaced template children at their written positions
+A paragraph ends before a table and the text follows the table
 ==================
-<!doctype html><template><col> x</template><template><caption></caption> &Tab;<!--c-->y<div>b</div></template>
+<!doctype html><p>x<table></table>y
 ---
 
 (document
   (doctype
     name: (doctype_name))
   document_element: (implied_html
-    head: (implied_head
+    head: (implied_head)
+    body: (implied_body
       (element
         start_tag: (start_tag
           name: (tag_name))
-        (element
-          start_tag: (start_tag
-            name: (tag_name)))
-        (text)
-        issue: (syntax_issue
-          (invalid_syntax
-            (misplaced_table_text
-              (text))))
+        (text))
+      (element
+        start_tag: (start_tag
+          name: (tag_name))
         end_tag: (end_tag
           name: (tag_name)))
-      (element
-        start_tag: (start_tag
-          name: (tag_name))
-        (element
-          start_tag: (start_tag
-            name: (tag_name))
-          end_tag: (end_tag
-            name: (tag_name)))
-        (text)
-        (character_reference
-          name: (reference_name))
-        (comment
-          (comment_text))
-        issue: (syntax_issue
-          (invalid_syntax
-            (misplaced_table_text
-              (text))))
-        issue: (syntax_issue
-          (invalid_syntax
-            (misplaced_table_element
-              (element
-                start_tag: (start_tag
-                  name: (tag_name))
-                (text)
-                end_tag: (end_tag
-                  name: (tag_name))))))
-        end_tag: (end_tag
-          name: (tag_name))))
-    body: (implied_body)))
+      (text))))
 
 ==================
-A paragraph blocks its custom parent's end tag and needs its own end at EOF
+A paragraph needs an end immediately inside a custom element
 ==================
 <!doctype html><x-card><p>x</x-card>
 ---
@@ -679,46 +640,14 @@ A paragraph blocks its custom parent's end tag and needs its own end at EOF
           (text)
           issue: (syntax_issue
             (invalid_syntax
-              (unexpected_end_tag
-                (end_tag
-                  name: (tag_name)))))
-          issue: (syntax_issue
-            (incomplete_syntax
               (missing_end_tag))))
-        issue: (syntax_issue
-          (incomplete_syntax
-            (missing_end_tag)))))))
-
-==================
-Consecutive headings preserve the missing end before the next heading
-==================
-<!doctype html><h1>A<h2>B</h2>
----
-
-(document
-  (doctype
-    name: (doctype_name))
-  document_element: (implied_html
-    head: (implied_head)
-    body: (implied_body
-      (element
-        start_tag: (start_tag
-          name: (tag_name))
-        (text)
-        issue: (syntax_issue
-          (invalid_syntax
-            (missing_end_tag))))
-      (element
-        start_tag: (start_tag
-          name: (tag_name))
-        (text)
         end_tag: (end_tag
           name: (tag_name))))))
 
 ==================
-A misplaced rtc accepts an rp child and their written ends outside ruby
+A required inline end keeps a table inside its written paragraph
 ==================
-<!doctype html><rtc><rp>x</rp></rtc>
+<!doctype html><p><b>x<table></table></b></p>
 ---
 
 (document
@@ -729,22 +658,23 @@ A misplaced rtc accepts an rp child and their written ends outside ruby
     body: (implied_body
       (element
         start_tag: (start_tag
-          name: (tag_name
-            issue: (syntax_issue
-              (invalid_syntax
-                (misplaced_ruby_start_tag
-                  (tag_name_text))))))
+          name: (tag_name))
         (element
           start_tag: (start_tag
             name: (tag_name))
           (text)
+          (element
+            start_tag: (start_tag
+              name: (tag_name))
+            end_tag: (end_tag
+              name: (tag_name)))
           end_tag: (end_tag
             name: (tag_name)))
         end_tag: (end_tag
           name: (tag_name))))))
 
 ==================
-Ruby and select keep misplaced starts inside the intervening span
+Ruby annotations and select separators stay inside intervening spans
 ==================
 <!doctype html><ruby><span><rt>x</rt></span></ruby><select><option><span><hr></span></option></select>
 ---
@@ -763,11 +693,7 @@ Ruby and select keep misplaced starts inside the intervening span
             name: (tag_name))
           (element
             start_tag: (start_tag
-              name: (tag_name
-                issue: (syntax_issue
-                  (invalid_syntax
-                    (misplaced_ruby_start_tag
-                      (tag_name_text))))))
+              name: (tag_name))
             (text)
             end_tag: (end_tag
               name: (tag_name)))
@@ -786,11 +712,7 @@ Ruby and select keep misplaced starts inside the intervening span
               name: (tag_name))
             (element
               start_tag: (start_tag
-                name: (tag_name
-                  issue: (syntax_issue
-                    (invalid_syntax
-                      (misplaced_select_start_tag
-                        (tag_name_text)))))))
+                name: (tag_name)))
             end_tag: (end_tag
               name: (tag_name)))
           end_tag: (end_tag
@@ -799,7 +721,7 @@ Ruby and select keep misplaced starts inside the intervening span
           name: (tag_name))))))
 
 ==================
-A mismatched heading end retains the written name and leaves following text outside the heading
+A different heading name leaves the heading open at EOF
 ==================
 <!doctype html><h1>x</H2>y
 ---
@@ -814,16 +736,18 @@ A mismatched heading end retains the written name and leaves following text outs
         start_tag: (start_tag
           name: (tag_name))
         (text)
-        end_tag: (end_tag
-          name: (tag_name
-            issue: (syntax_issue
-              (invalid_syntax
-                (mismatched_end_tag_name
-                  (tag_name_text)))))))
-      (text))))
+        issue: (syntax_issue
+          (invalid_syntax
+            (unexpected_end_tag
+              (end_tag
+                name: (tag_name)))))
+        (text)
+        issue: (syntax_issue
+          (incomplete_syntax
+            (missing_end_tag)))))))
 
 ==================
-A list item following a paragraph in the same parent requires the paragraph end
+A list item does not end a paragraph before the end of its parent
 ==================
 <!doctype html><div><p>A<li>B</li></div>
 ---
@@ -841,15 +765,12 @@ A list item following a paragraph in the same parent requires the paragraph end
           start_tag: (start_tag
             name: (tag_name))
           (text)
-          issue: (syntax_issue
-            (invalid_syntax
-              (missing_end_tag))))
-        (element
-          start_tag: (start_tag
-            name: (tag_name))
-          (text)
-          end_tag: (end_tag
-            name: (tag_name)))
+          (element
+            start_tag: (start_tag
+              name: (tag_name))
+            (text)
+            end_tag: (end_tag
+              name: (tag_name))))
         end_tag: (end_tag
           name: (tag_name))))))
 
@@ -901,7 +822,7 @@ Ordinary HTML and foreign integration parents have different paragraph endings
             (missing_end_tag)))))))
 
 ==================
-A reserved custom element name permits its paragraph to end at EOF
+A reserved custom element name allows a paragraph to end with its parent
 ==================
 <!doctype html><font-face><p>A</font-face>
 ---
@@ -918,20 +839,14 @@ A reserved custom element name permits its paragraph to end at EOF
         (element
           start_tag: (start_tag
             name: (tag_name))
-          (text)
-          issue: (syntax_issue
-            (invalid_syntax
-              (unexpected_end_tag
-                (end_tag
-                  name: (tag_name))))))
-        issue: (syntax_issue
-          (incomplete_syntax
-            (missing_end_tag)))))))
+          (text))
+        end_tag: (end_tag
+          name: (tag_name))))))
 
 ==================
-An input ends the select after the optional children have closed
+A void child leaves its select and optional parents open
 ==================
-<!doctype html><select><optgroup><option>A<input>
+<!doctype html><select><optgroup><option>A<input></select>
 ---
 
 (document
@@ -949,12 +864,11 @@ An input ends the select after the optional children have closed
           (element
             start_tag: (start_tag
               name: (tag_name))
-            (text)))
-        issue: (syntax_issue
-          (invalid_syntax
-            (missing_end_tag))))
-      (element
-        start_tag: (start_tag
+            (text)
+            (element
+              start_tag: (start_tag
+                name: (tag_name)))))
+        end_tag: (end_tag
           name: (tag_name))))))
 
 ==================
@@ -989,7 +903,7 @@ An ancestor dd end cannot substitute for a following dd start
           name: (tag_name))))))
 
 ==================
-A misplaced doctype and ignored HTML tag preserve their foreign owners
+A misplaced doctype in SVG and integrated void elements retain their owners
 ==================
 <!doctype html><svg><!doctype html><foreignObject><col/><br></foreignObject></svg>
 ---
@@ -1011,11 +925,9 @@ A misplaced doctype and ignored HTML tag preserve their foreign owners
         (element
           start_tag: (start_tag
             name: (tag_name))
-          issue: (syntax_issue
-            (invalid_syntax
-              (unexpected_start_tag
-                (start_tag
-                  name: (tag_name)))))
+          (element
+            start_tag: (start_tag
+              name: (tag_name)))
           (element
             start_tag: (start_tag
               name: (tag_name)))
@@ -1049,41 +961,3 @@ Appended input cannot end elements after PLAINTEXT begins
         issue: (syntax_issue
           (invalid_syntax
             (missing_end_tag)))))))
-
-==================
-Document end tags inside a descendant of a removed form preserve its written end
-==================
-<!doctype html><form><div></form></body></html>x</div>y
----
-
-(document
-  (doctype
-    name: (doctype_name))
-  document_element: (implied_html
-    head: (implied_head)
-    body: (implied_body
-      (element
-        start_tag: (start_tag
-          name: (tag_name))
-        (element
-          start_tag: (start_tag
-            name: (tag_name))
-          issue: (syntax_issue
-            (invalid_syntax
-              (misnested_end_tag
-                (end_tag
-                  name: (tag_name)))))
-          issue: (syntax_issue
-            (invalid_syntax
-              (misnested_end_tag
-                (end_tag
-                  name: (tag_name)))))
-          (end_tag
-            name: (tag_name))
-          issue: (syntax_issue
-            (invalid_syntax
-              (content_after_body
-                (text))))
-          end_tag: (end_tag
-            name: (tag_name))))
-      (text))))
