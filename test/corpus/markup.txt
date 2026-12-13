@@ -34,6 +34,54 @@ A processing instruction retains its target and data
         data: (processing_data)))))
 
 ==================
+Processing instructions distinguish missing whitespace and trailing data from the closing delimiter
+:cst
+==================
+<!doctype html><?x?><?x?y><?x a??><?x??>
+---
+
+0:0  - 0:40   document
+0:0  - 0:15     doctype
+0:0  - 0:9        "<!DOCTYPE"
+0:10 - 0:14       name: doctype_name `html`
+0:14 - 0:15       ">"
+0:15 - 0:20     processing_instruction
+0:15 - 0:17       "<?"
+0:17 - 0:18       target: processing_target `x`
+0:18 - 0:20       "?>"
+0:20 - 0:26     processing_instruction
+0:20 - 0:22       "<?"
+0:22 - 0:23       target: processing_target `x`
+0:23 - 0:23       issue: syntax_issue
+0:23 - 0:23         invalid_syntax
+0:23 - 0:23           missing_whitespace_before_processing_instruction_data
+0:23 - 0:25       data: processing_data `?y`
+0:25 - 0:26       ">"
+0:26 - 0:34     processing_instruction
+0:26 - 0:28       "<?"
+0:28 - 0:29       target: processing_target `x`
+0:30 - 0:31       data: processing_data `a`
+0:31 - 0:32       issue: syntax_issue
+0:31 - 0:32         invalid_syntax
+0:31 - 0:32           trailing_question_mark_in_processing_instruction_data
+0:31 - 0:32             processing_data `?`
+0:32 - 0:34       "?>"
+0:34 - 0:40     processing_instruction
+0:34 - 0:36       "<?"
+0:36 - 0:37       target: processing_target `x`
+0:37 - 0:37       issue: syntax_issue
+0:37 - 0:37         invalid_syntax
+0:37 - 0:37           missing_whitespace_before_processing_instruction_data
+0:37 - 0:38       issue: syntax_issue
+0:37 - 0:38         invalid_syntax
+0:37 - 0:38           trailing_question_mark_in_processing_instruction_data
+0:37 - 0:38             processing_data `?`
+0:38 - 0:40       "?>"
+0:40 - 0:40     document_element: implied_html
+0:40 - 0:40       head: implied_head
+0:40 - 0:40       body: implied_body
+
+==================
 A legacy-compatible system identifier retains its quoted contents
 ==================
 <!DOCTYPE HTML SYSTEM "about:legacy-compat">
@@ -337,6 +385,28 @@ A processing target that can still be extended at EOF stays repairable
   issue: (syntax_issue
     (incomplete_syntax
       (missing_doctype)))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (implied_body)))
+
+==================
+A second question mark before EOF establishes missing whitespace but leaves the data unfinished
+==================
+<!doctype html><?x??
+---
+
+(document
+  (doctype
+    name: (doctype_name))
+  (processing_instruction
+    target: (processing_target)
+    issue: (syntax_issue
+      (invalid_syntax
+        (missing_whitespace_before_processing_instruction_data)))
+    data: (processing_data)
+    issue: (syntax_issue
+      (incomplete_syntax
+        (eof_in_processing_instruction))))
   document_element: (implied_html
     head: (implied_head)
     body: (implied_body)))

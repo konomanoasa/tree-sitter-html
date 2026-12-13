@@ -140,6 +140,21 @@ static void cached_closings(void) {
   assert(!s.owners.repeat && !s.owners.size);
 }
 
+static void recovered_states(void) {
+  Input input = source("x>");
+  Scanner s = {.owners.depth = 1};
+  assert(!next_owner(&s, &input.lexer));
+  assert(!s.owners.size && !s.owners.repeat);
+  s = (Scanner){.remaining = WINDOW_BITS + 1, .base = WINDOW_BITS + 1};
+  assert(!next_plan(&s, &input.lexer));
+  s = (Scanner){
+    .current = {.tag = TAG_other},
+    .frame = save_context((Context){.tag = UINT8_MAX}, false) << 1
+  };
+  assert(restore_parent(&s, &input.lexer));
+  assert(!s.name_bytes && s.current.tag < TAG_COUNT);
+}
+
 static void full_state(void) {
   Context c = {
     .tag = TAG_tbody,
@@ -221,6 +236,7 @@ int main(void) {
   full_state();
   saved_names();
   cached_closings();
+  recovered_states();
 #ifdef TREE_SITTER_REUSE_ALLOCATOR
   failed_growth_keeps_the_existing_allocation();
 #endif

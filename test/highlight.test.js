@@ -108,7 +108,7 @@ test("the CLI validates capture names and renders tag delimiters while leaving b
     readFileSync(join(root, ".tsqueryrc.json"), "utf8"),
   );
   const names = Object.keys(valid_captures.highlights);
-  writeFileSync(captures, names.join("\n") + "\n");
+  writeFileSync(captures, `${names.join("\n")}\n`);
   const firstThemeColor = 17;
   writeFileSync(
     config,

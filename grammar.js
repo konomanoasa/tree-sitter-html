@@ -146,6 +146,15 @@ const problems = {
     "comment_end",
   ],
   comment_nested: ["invalid_syntax", "nested_comment", "comment_marker"],
+  pi_gap: [
+    "invalid_syntax",
+    "missing_whitespace_before_processing_instruction_data",
+  ],
+  pi_trailing_question: [
+    "invalid_syntax",
+    "trailing_question_mark_in_processing_instruction_data",
+    "processing_data",
+  ],
   pi_eof: ["incomplete_syntax", "eof_in_processing_instruction"],
   slash_invalid: [
     "invalid_syntax",
@@ -177,7 +186,6 @@ function issueRules(name, outcome, reason) {
     [`_${name}_outcome`]: reason,
   };
 }
-// A hidden prefix token marks an occurrence that more input can still repair.
 function prefixIssueRules(name, reason) {
   return {
     [`_${name}_outcome`]: reason,
@@ -272,9 +280,14 @@ function sourceProblems($) {
   return [issue($, "decode_error"), ...characterProblems($)];
 }
 
-// A run without fields prevents inherited field lookups from entering its children.
+// Fieldless runs keep field lookup out of child nodes.
+// Tree balancing can move sequence aliases.
 function contentRun(...nodes) {
   return prec.right(repeat1(choice(...nodes)));
+}
+
+function dataText($) {
+  return [alias($._data_text, $.text), $._ampersand];
 }
 
 function sectionItems($, ...children) {
@@ -297,7 +310,7 @@ function bodyItems($, kind) {
     $.bogus_comment,
     $.processing_instruction,
     $.character_reference,
-    $.text,
+    ...dataText($),
   ];
   const issues = [
     issue($, "empty_end_name"),
@@ -358,7 +371,6 @@ function attributeListRules(endTag) {
         ),
         optional($._attr_separator),
       ),
-    // The first attribute follows a separator and cannot be a duplicate.
     [planned]: ($) =>
       choice(
         seq($._plan_plain, $._attr_separator, node($, "ordinary")),
@@ -388,7 +400,6 @@ function quoted(double, single, part, ...unclosed) {
   );
 }
 
-// The scanner splits a name with input problems into its parts.
 function splitName($, key, ...parts) {
   return choice(
     $[`_${key}_full_name`],
@@ -420,7 +431,6 @@ function contents($, kind, open) {
   return seq(open, items, $._boundary);
 }
 
-// Each hidden pair saves part of the parent context across a complete subtree.
 function matched($, rule, child) {
   return choice(
     child,
@@ -487,10 +497,7 @@ export default grammar({
     $._comment_content,
     $._comment_end,
     $._pi_begin,
-    $._pi_resume,
     $._pi_data,
-    $._pi_short_end,
-    $._pi_long_end,
     $._bogus_eof,
     $._bare_begin,
     $._initial_doctype_open,
@@ -596,7 +603,7 @@ export default grammar({
       seq(
         $._tail_text,
         choice(
-          $.text,
+          ...dataText($),
           $.character_reference,
           ...characterProblems($),
           issue($, "invalid_open"),
@@ -692,9 +699,10 @@ export default grammar({
         field("name", $.tag_name),
         $._attributes,
       ),
-    _end_markup: ($) => seq("</", field("name", $.tag_name), $._end_tail),
-    _end_tail: ($) =>
+    _end_markup: ($) =>
       seq(
+        "</",
+        field("name", $.tag_name),
         $._end_attributes,
         choice(">", seq(issue($, "end_solidus"), ">"), issue($, "tag_eof")),
       ),
@@ -702,9 +710,8 @@ export default grammar({
     unmatched_tag: ($) => seq($._stray_end, $._end_markup),
     end_tag: ($) => seq($._matched_end, $._end_markup),
     cdata_section: ($) =>
-      seq(alias($._cdata_open, "<![CDATA["), $._cdata_contents),
-    _cdata_contents: ($) =>
       seq(
+        alias($._cdata_open, "<![CDATA["),
         $._cdata_begin,
         optional(alias($._cdata_text, $.cdata_text)),
         repeat(
@@ -756,7 +763,7 @@ export default grammar({
     _pi_close_delimiter: ($) => alias(">", $.comment_end),
     tag_name: ($) =>
       splitName($, "tag", alias($._tag_name_text, $.tag_name_text)),
-    _space: () => token(repeat1(choice(" ", "\t", "\n", "\f", "\r"))),
+    _space: () => /[ \t\n\f\r]+/,
     ...attributeListRules(false),
     ...attributeListRules(true),
     _attr_separator: ($) =>
@@ -821,7 +828,7 @@ export default grammar({
       {},
       ...Object.entries(problems).map(([key, spec]) => problemRules(key, spec)),
     ),
-    text: ($) => choice($._data_text, seq($._literal_amp, "&")),
+    _ampersand: ($) => seq($._literal_amp, alias("&", $.text)),
     initial_doctype: ($) =>
       seq(alias($._initial_doctype_open, "<!DOCTYPE"), $._doctype_contents),
     doctype: ($) => seq(alias(/<!doctype/i, "<!DOCTYPE"), $._doctype_contents),
@@ -932,8 +939,7 @@ export default grammar({
       seq(
         "<?",
         field("target", alias(/[A-Za-z_][A-Za-z_0-9-]*/, $.processing_target)),
-        optional($._space),
-        $._pi_begin,
+        choice(seq(optional($._space), $._pi_begin), issue($, "pi_gap")),
       ),
     _pi_segments: ($) =>
       seq(
@@ -941,13 +947,13 @@ export default grammar({
         repeat(
           seq(
             choice(...sourceProblems($)),
-            $._pi_resume,
+            $._pi_begin,
             optional(field("data", alias($._pi_data, $.processing_data))),
           ),
         ),
         choice(
-          alias($._pi_short_end, ">"),
-          alias($._pi_long_end, "?>"),
+          ">",
+          seq(optional(issue($, "pi_trailing_question")), "?>"),
           issue($, "pi_eof"),
         ),
       ),

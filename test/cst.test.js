@@ -93,7 +93,9 @@ test("processing instruction issues cover the offending UTF-8 character or the E
     },
     { input: "<?", reason: eof, at: 2, width: 0 },
     { input: "<?abc", reason: eof, at: 5, width: 0 },
+    { input: "<?x?", reason: eof, at: 4, width: 0 },
     { input: "<?abc data?", reason: eof, at: 11, width: 0 },
+    { input: "<?x data??", reason: eof, at: 10, width: 0 },
     {
       input: "<?XML?>",
       reason: "disallowed_processing_instruction_target",
@@ -279,6 +281,28 @@ test("the document element exposes a start tag only when html is explicit", () =
   const impliedHtml = implied.childForFieldName("document_element");
   assert.equal(impliedHtml?.type, "implied_html");
   assert.equal(impliedHtml.childForFieldName("start_tag"), null);
+});
+
+test("literal ampersands are separate text leaves in content, RCDATA, attribute values and document tails", () => {
+  for (const [before, after, type] of [
+    ["<b>", "</b>", "text"],
+    ["<title>", "</title>", "text"],
+    ["<b a='", "'></b>", "attribute_text"],
+    ["<b a=", "></b>", "attribute_text"],
+    ["</body>", "", "text"],
+  ]) {
+    const source = `<!doctype html>${before}&x&${after}`;
+    const root = createParser().parse(source).rootNode;
+    assert.deepEqual(
+      root.descendantsOfType(type).map((n) => [n.text, n.childCount]),
+      [
+        ["&", 0],
+        ["x", 0],
+        ["&", 0],
+      ],
+      source,
+    );
+  }
 });
 
 test("field lookup returns the first direct child that owns the field", () => {

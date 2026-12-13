@@ -477,6 +477,17 @@ for (const { name, initial, edits } of [
     ],
   },
   {
+    name: "editing processing instruction whitespace and question marks repairs the two data issues independently",
+    initial: "<?x?>",
+    edits: [
+      { offset: 3, deleteCount: 0, insert: "?" },
+      { offset: 3, deleteCount: 0, insert: " " },
+      { offset: 5, deleteCount: 0, insert: "y" },
+      { offset: 3, deleteCount: 1, insert: "" },
+      { offset: 3, deleteCount: 2, insert: "" },
+    ],
+  },
+  {
     name: "exposing a closing tag inside a comment and restoring its owner",
     initial: "<x-a><x-b><!--</x-a>--></x-b></x-a></x-a>",
     edits: [

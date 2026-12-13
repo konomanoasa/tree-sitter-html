@@ -66,18 +66,13 @@ static bool appropriate_name(TSLexer *lexer, enum Tag tag) {
 }
 
 enum { WINDOW_BYTES = 128, WINDOW_BITS = WINDOW_BYTES * 8 };
-enum NameMode {
-  NAME_ATTRIBUTE = 1,
-  NAME_TAG,
-  NAME_FRAGMENT,
-  NAME_FRAGMENT_START
-};
 
 enum Space { HTML, SVG, MATH, INTEGRATION, MATH_TEXT, ANNOTATION };
+// Raw serialization requires padding-free state for deterministic bytes.
 typedef struct {
-  uint8_t tag, space;
+  uint16_t tag, before;
+  uint8_t space;
   bool custom, optional_end, cells;
-  uint16_t before;
 } Context;
 
 enum {
@@ -87,19 +82,21 @@ enum {
 };
 typedef struct {
   uint32_t depth, closing, owner, previous, step, repeat;
-  uint16_t size;
-  bool prefix_match;
+  uint16_t size, prefix_match;
 } Owners;
+
+typedef struct {
+  uint32_t token, length;
+} Span;
 
 typedef struct {
   uint64_t frame;
   Context current;
   uint8_t open[TAG_BYTES];
-  uint8_t kind, pending, script;
-  bool tail, plaintext, prepare_owner;
-  uint8_t name_active, span_token, following_token, following_length;
-  uint32_t span_length, name_remaining, remaining, base;
-  uint8_t name_bytes;
+  uint8_t kind, script;
+  bool tail, plaintext, prepare_owner, splitting;
+  Span next, following;
+  uint32_t remaining, base, name_bytes;
   uint8_t names[NAME_BYTES];
   Owners owners;
   uint8_t duplicate[WINDOW_BYTES];
@@ -107,6 +104,7 @@ typedef struct {
 } Scanner;
 typedef char ScannerStateFits
   [sizeof(Scanner) <= TREE_SITTER_SERIALIZATION_BUFFER_SIZE &&
+        offsetof(Scanner, next) == offsetof(Scanner, splitting) + 1 &&
         NAME_BYTES <= UINT8_MAX &&
         TOKEN_COUNT <= 256 &&
         TAG_COUNT <= 255
@@ -121,7 +119,6 @@ static void *grow(void *p, size_t *capacity, size_t width) {
   return result;
 }
 
-// Folded characters: one byte in ASCII, otherwise three bytes from 128.
 typedef struct {
   uint8_t *bytes;
   size_t size, capacity;
@@ -232,14 +229,10 @@ static bool segment(
   unsigned delimiter
 ) {
   if (!s) return true;
+  s->next = (Span){terminal, delimiter};
   if (size) {
-    s->span_token = (uint8_t)body;
-    s->span_length = size;
-    s->following_token = (uint8_t)terminal;
-    s->following_length = (uint8_t)delimiter;
-  } else {
-    s->span_token = (uint8_t)terminal;
-    s->span_length = delimiter;
+    s->following = s->next;
+    s->next = (Span){body, size};
   }
   return emit(lexer, begin);
 }
@@ -293,7 +286,6 @@ static bool scan_comment(Scanner *s, TSLexer *lexer, bool initial) {
       extra++;
     }
     if (lexer->lookahead == '!') advance(lexer);
-    // Leave both closing hyphens for --> or --!> when the markers overlap.
     if (lexer->lookahead == '>') delimiter = 2 + extra;
   }
   return segment(
@@ -307,19 +299,23 @@ static bool scan_comment(Scanner *s, TSLexer *lexer, bool initial) {
   );
 }
 
-static bool scan_pi(Scanner *s, TSLexer *lexer, unsigned begin) {
-  uint32_t n = 0;
-  bool question = false;
+static bool scan_pi(Scanner *s, TSLexer *lexer, bool after_target) {
+  if (after_target && space(lexer->lookahead)) return false;
+  unsigned begin = PI_BEGIN;
+  uint32_t n = 0, questions = 0;
   while (!tag_close(lexer)) {
-    if (lexer->lookahead != 0 && bad_input(lexer))
-      return segment(s, lexer, begin, PI_DATA, n, 0, 0);
-    question = lexer->lookahead == '?';
+    if (lexer->lookahead != 0 && bad_input(lexer)) break;
+    questions = lexer->lookahead == '?' ? questions + 1 : 0;
     advance(lexer);
     n++;
+    if (after_target && n == 1 && !tag_close(lexer)) begin = PI_GAP;
   }
-  if (lexer->eof(lexer)) return segment(s, lexer, begin, PI_DATA, n, PI_EOF, 0);
-  if (question) return segment(s, lexer, begin, PI_DATA, n - 1, PI_LONG_END, 2);
-  return segment(s, lexer, begin, PI_DATA, n, PI_SHORT_END, 1);
+  if (lexer->lookahead == '>' && questions) {
+    n--;
+    if (questions > 1)
+      return segment(s, lexer, begin, PI_DATA, n - 1, PI_TRAILING_QUESTION, 1);
+  }
+  return segment(s, lexer, begin, PI_DATA, n, 0, 0);
 }
 
 typedef struct {
@@ -410,7 +406,6 @@ static int32_t attribute_character(TSLexer *lexer) {
   return solidus ? '/' : '+';
 }
 
-// Reads an attribute value and reports whether it selects HTML content.
 static bool read_value(TSLexer *lexer) {
   advance(lexer);
   spaces(lexer);
@@ -507,7 +502,7 @@ static bool plan_duplicates(Scanner *s, TSLexer *lexer, bool first) {
   }
   ts_free(a.names);
   ts_free(a.label.bytes);
-  return ok;
+  return ok && (first || a.count);
 }
 
 typedef struct {
@@ -679,9 +674,8 @@ enum Omission {
   HEAD = 2048
 };
 
-// A start tag can reach an ancestor only through omissible ends.
 static Context context(Context parent, const TagName *name, enum Space space) {
-  Context c = {.tag = (uint8_t)name->tag, .space = (uint8_t)space};
+  Context c = {.tag = (uint16_t)name->tag, .space = (uint8_t)space};
   if (space != HTML) return c;
   unsigned before = 0;
   bool end = true;
@@ -745,7 +739,6 @@ static Context context(Context parent, const TagName *name, enum Space space) {
 
 static bool omitted_before(Context c, enum Tag next) {
   unsigned mask = c.before;
-  // Repeated section start tags are ignored, so only the first body ends a head.
   if (section_name(next)) return (mask & HEAD) && next == TAG_body;
   return ((mask & ITEM) && next == TAG_li) ||
     ((mask & DEFINITION) && (next == TAG_dt || next == TAG_dd)) ||
@@ -835,45 +828,40 @@ scan_name(Scanner *s, TSLexer *lexer, unsigned token, bool duplicate) {
   } while (!name_end(lexer) && (tag || lexer->lookahead != '='));
   if (duplicate && lexer->eof(lexer)) return emit(lexer, DUPLICATE_PREFIX);
   if (invalid) {
-    s->name_active = tag ? NAME_TAG : NAME_ATTRIBUTE;
-    s->name_remaining = n;
+    s->splitting = true;
+    s->next = (Span){tag ? TAG_NAME_END : ATTR_NAME_END, n};
     return emit(lexer, tag ? TAG_PARTS : ATTR_PARTS);
   }
   return emit_here(lexer, token);
 }
 
-static unsigned name_part(TSLexer *lexer, unsigned mode) {
+static unsigned name_part(TSLexer *lexer, unsigned end) {
   unsigned token = source_problem(lexer);
   if (token) return token;
-  if (mode == NAME_FRAGMENT) return FRAGMENT_TEXT;
-  if (mode == NAME_TAG) return TAG_NAME_TEXT;
+  if (end == FRAGMENT_END) return FRAGMENT_TEXT;
+  if (end == TAG_NAME_END) return TAG_NAME_TEXT;
   if (lexer->lookahead == '=') return ATTR_EQUALS;
   return bad_attr(lexer->lookahead) ? ATTR_INVALID : ATTR_NAME_TEXT;
 }
-static bool name_parts(Scanner *s, TSLexer *lexer) {
-  unsigned mode = s->name_active;
-  if (mode == NAME_FRAGMENT_START) {
-    s->name_active = NAME_FRAGMENT;
-    return emit(lexer, FRAGMENT_BEGIN);
+static bool next_part(Scanner *s, TSLexer *lexer) {
+  unsigned end = s->next.token;
+  if (end == FRAGMENT_BEGIN) {
+    s->next.token = FRAGMENT_END;
+    return emit(lexer, end);
   }
-  if (!s->name_remaining) {
-    s->name_active = 0;
-    return emit(
-      lexer,
-      mode == NAME_FRAGMENT ? FRAGMENT_END
-        : mode == NAME_TAG  ? TAG_NAME_END
-                            : ATTR_NAME_END
-    );
+  if (!s->next.length) {
+    s->splitting = false;
+    s->next = (Span){0};
+    return emit(lexer, end);
   }
-  unsigned token = name_part(lexer, mode);
+  unsigned token = name_part(lexer, end);
   do {
     advance(lexer);
-    s->name_remaining--;
-  } while (s->name_remaining && name_part(lexer, mode) == token);
+    s->next.length--;
+  } while (s->next.length && name_part(lexer, end) == token);
   return emit_here(lexer, token);
 }
 
-// The grammar splits a lexeme with input problems into its parts.
 static bool emit_lexeme(
   Scanner *s,
   TSLexer *lexer,
@@ -882,8 +870,8 @@ static bool emit_lexeme(
   bool parts
 ) {
   if (parts) {
-    s->name_active = NAME_FRAGMENT_START;
-    s->name_remaining = length;
+    s->splitting = true;
+    s->next = (Span){FRAGMENT_BEGIN, length};
     return emit(lexer, token);
   }
   return emit_here(lexer, token);
@@ -1165,8 +1153,6 @@ static bool matches(const TagName *a, const TagName *b) {
       equal_label(&a->label, b->label.bytes, b->label.size));
 }
 
-// A run of equal names ends in two bytes: the folded length and the count.
-// Walking from the end finds the nearest open name first.
 static size_t name_start(const Scanner *s, size_t end) {
   return end - 2 - s->names[end - 2];
 }
@@ -1187,14 +1173,14 @@ static bool save_name(Scanner *s, const Label *label) {
   end += label->size;
   s->names[end++] = (uint8_t)label->size;
   s->names[end++] = 1;
-  s->name_bytes = (uint8_t)end;
+  s->name_bytes = (uint32_t)end;
   return true;
 }
 
 static void pop_name(Scanner *s) {
   size_t end = s->name_bytes;
-  if (--s->names[end - 1]) return;
-  s->name_bytes = (uint8_t)name_start(s, end);
+  if (!end || --s->names[end - 1]) return;
+  s->name_bytes = (uint32_t)name_start(s, end);
   memset(s->names + s->name_bytes, 0, end - s->name_bytes);
 }
 
@@ -1235,8 +1221,6 @@ static Context enclosing(const Scanner *s, const Lookahead *a) {
   return a->depth ? a->items[a->depth - 1].context : s->current;
 }
 
-// Drops the openings that an end tag closes. One that closes an element outside
-// the look-ahead drops all of them.
 static void close_openings(
   Scanner *s,
   Lookahead *a,
@@ -1296,8 +1280,6 @@ add_opening(const Scanner *s, TSLexer *lexer, Lookahead *a, TagName *name) {
   return true;
 }
 
-// Once a label does not fit, plan only that subtree. The low bit marks
-// the owner of a closing ordinal. The stored ancestors remain in scope.
 static bool collect_ends(Scanner *s, TSLexer *lexer, Lookahead *a) {
   uint32_t ordinal = s->owners.closing;
   do {
@@ -1344,7 +1326,7 @@ static bool plan_owners(Scanner *s, TSLexer *lexer) {
   }
   ts_free(a.items);
   ts_free(a.ends);
-  return ok;
+  return s->owners.size;
 }
 static bool next_owner(Scanner *s, TSLexer *lexer) {
   Owners *o = &s->owners;
@@ -1360,7 +1342,7 @@ static bool next_owner(Scanner *s, TSLexer *lexer) {
   }
   o->previous += o->step;
   o->owner = o->previous;
-  // Equal positions need equal states for the parser to reuse a subtree.
+  // Stale deltas prevent subtree reuse.
   if (!--o->repeat) {
     o->step = 0;
     if (!o->size) o->previous = 0;
@@ -1368,8 +1350,6 @@ static bool next_owner(Scanner *s, TSLexer *lexer) {
   return true;
 }
 
-// Hidden paired grammar symbols retain each parent's context across arbitrarily
-// deep nesting. A repeated name leaves its older occurrence in the open set.
 enum { FRAME_REPEATED = 11, FRAME_OWNER = 27 };
 static uint64_t save_context(Context c, bool repeated) {
   return (uint64_t)c.tag |
@@ -1381,9 +1361,10 @@ static uint64_t save_context(Context c, bool repeated) {
     (uint64_t)c.before << 15;
 }
 static Context restore_context(uint64_t frame) {
+  uint8_t tag = (uint8_t)frame;
   return (
     Context
-  ){.tag = (uint8_t)frame,
+  ){.tag = tag < TAG_COUNT ? tag : TAG_other,
     .space = (frame >> 8) & 7,
     .custom = (frame >> 12) & 1,
     .optional_end = (frame >> 13) & 1,
@@ -1399,7 +1380,6 @@ begin_element(Scanner *s, TSLexer *lexer, const TagName *name, unsigned token) {
     space = INTEGRATION;
   Context c = context(s->current, name, space);
   uint64_t parent = save_context(s->current, is_open(s, tag));
-  // Identical contexts only need the difference between closing ordinals.
   s->frame = parent == save_context(c, true) ? 1 : parent << 1;
   if (space == HTML && section_name(tag)) s->frame = 0;
   if (tag == TAG_other && !save_name(s, &name->label)) {
@@ -1414,7 +1394,6 @@ begin_element(Scanner *s, TSLexer *lexer, const TagName *name, unsigned token) {
   return emit(lexer, token);
 }
 
-// During lookahead, the frame keeps the parent's closing ordinal.
 static bool prepare_owner(Scanner *s, TSLexer *lexer) {
   Context child = s->current;
   if (s->frame != 1) s->current = restore_context(s->frame >> 1);
@@ -1431,7 +1410,7 @@ static bool prepare_owner(Scanner *s, TSLexer *lexer) {
 static bool finish_element(Scanner *s, TSLexer *lexer, unsigned result) {
   if (s->owners.depth && s->current.tag == TAG_other && result == MATCHED_END)
     s->owners.closing++;
-  s->pending = (uint8_t)result;
+  s->next = (Span){.token = result};
   return emit(lexer, BOUNDARY);
 }
 
@@ -1468,7 +1447,7 @@ static bool restore_parent(Scanner *s, TSLexer *lexer) {
 static bool unexpected(Scanner *s, TSLexer *lexer, bool end, bool prefix) {
   unsigned token = end ? STRAY_END : IGNORED_START;
   if (!prefix) return emit(lexer, token);
-  s->pending = (uint8_t)token;
+  s->next = (Span){.token = token};
   return emit(lexer, end ? STRAY_PREFIX : IGNORED_PREFIX);
 }
 
@@ -1545,11 +1524,6 @@ static bool prefix_matches(const Scanner *s, const TagName *name) {
   return false;
 }
 
-static bool end_tail(Scanner *s, TSLexer *lexer) {
-  s->tail = false;
-  return emit(lexer, TAIL_END);
-}
-
 static bool scan_start_tag(
   Scanner *s,
   TSLexer *lexer,
@@ -1579,8 +1553,8 @@ static bool scan_start_tag(
     );
   if (s->tail) {
     s->tail = false;
-    s->pending = name->unfinished && extends_section(name) ? RESUMED_PREFIX
-                                                           : RESUMED_START;
+    bool prefix = name->unfinished && extends_section(name);
+    s->next = (Span){prefix ? RESUMED_PREFIX : RESUMED_START, 1};
   }
   return begin_element(s, lexer, name, BEGIN);
 }
@@ -1601,7 +1575,7 @@ static bool scan_end_tag(
   enum Tag tag = name->tag;
   Context c = s->current;
   if (valid[TAIL_END] && tag == TAG_html && is_open(s, TAG_html))
-    return end_tail(s, lexer);
+    return emit(lexer, TAIL_END);
   if (html_element(c, TAG_head) && tag == TAG_body)
     return finish_element(s, lexer, FINISHED);
   enum Match target = tag == TAG_other ? arbitrary_match(s, name)
@@ -1629,7 +1603,7 @@ static bool scan_end_tag(
 
 static bool scan_eof(Scanner *s, TSLexer *lexer, const bool *valid) {
   if (section(valid)) return imply_section(s, lexer, valid, true);
-  if (valid[TAIL_END]) return end_tail(s, lexer);
+  if (valid[TAIL_END]) return emit(lexer, TAIL_END);
   return finish_element(
     s,
     lexer,
@@ -1639,8 +1613,6 @@ static bool scan_eof(Scanner *s, TSLexer *lexer, const bool *valid) {
   );
 }
 
-// Text other than white space ends a section, a column group or a run of cells
-// and starts the content after a body.
 static bool
 text_boundary(Scanner *s, TSLexer *lexer, const bool *valid, bool prefix) {
   if (section(valid)) return imply_section(s, lexer, valid, prefix);
@@ -1652,7 +1624,7 @@ text_boundary(Scanner *s, TSLexer *lexer, const bool *valid, bool prefix) {
     return finish_element(s, lexer, FINISHED);
   if (s->tail && valid[TAIL_TEXT]) {
     s->tail = false;
-    if (prefix) s->pending = TAIL_TEXT;
+    if (prefix) s->next = (Span){.token = TAIL_TEXT};
     return emit(lexer, prefix ? TRAILING_PREFIX : TAIL_TEXT);
   }
   if (valid[MISSING_ROW]) s->current.cells = false;
@@ -1715,10 +1687,10 @@ static bool scan_reference(Scanner *s, TSLexer *lexer, const bool *valid) {
                                         : named_reference(lexer, attribute);
   if (!r.whitespace && text_boundary(s, lexer, valid, r.space_prefix))
     return true;
+  // Emit LITERAL_AMP to preserve the cell reset.
   if (!r.kind) return valid[LITERAL_AMP] && emit(lexer, LITERAL_AMP);
-  s->span_length = r.length;
-  s->span_token = (uint8_t)r.kind;
-  s->following_token = r.semicolon_eof ? SEMICOLON_EOF : 0;
+  s->next = (Span){r.kind, r.length};
+  s->following = (Span){.token = r.semicolon_eof ? SEMICOLON_EOF : 0};
   return emit(
     lexer,
     attribute                  ? ATTR_REFERENCE
@@ -1772,7 +1744,9 @@ tree_sitter_html_external_scanner_serialize(void *payload, char *buffer) {
     : s->owners.depth       ? offsetof(Scanner, duplicate)
                             : offsetof(Scanner, names) + s->name_bytes;
   const char *bytes = payload;
-  while (n && !bytes[n - 1]) n--;
+  const uint32_t zero = 0;
+  size_t width = sizeof(zero);
+  while (n >= width && !memcmp(bytes + n - width, &zero, width)) n -= width;
   if (n) memcpy(buffer, bytes, n);
   return (unsigned)n;
 }
@@ -1789,18 +1763,16 @@ void tree_sitter_html_external_scanner_deserialize(
 }
 
 static bool next_span(Scanner *s, TSLexer *lexer) {
-  unsigned token = s->span_token;
-  uint32_t length = s->span_length;
+  Span span = s->next;
+  bool target = span.token == FIRST_BAD_PI || span.token == BAD_PI;
   bool parts = false;
-  for (uint32_t i = 0; i < length; i++) {
-    parts |= (token == FIRST_BAD_PI || token == BAD_PI) && bad_input(lexer);
+  for (uint32_t i = 0; i < span.length; i++) {
+    parts |= target && bad_input(lexer);
     advance(lexer);
   }
-  s->span_token = s->following_token;
-  s->span_length = s->following_length;
-  s->following_token = 0;
-  s->following_length = 0;
-  return emit_lexeme(s, lexer, token, length, parts);
+  s->next = s->following;
+  s->following = (Span){0};
+  return emit_lexeme(s, lexer, span.token, span.length, parts);
 }
 
 static bool next_plan(Scanner *s, TSLexer *lexer) {
@@ -1825,8 +1797,8 @@ static bool scan_solidus(Scanner *s, TSLexer *lexer, const bool *valid) {
   return kind_for(s->current) != KIND_VOID && emit(lexer, SLASH_INVALID);
 }
 
-// The grammar accepts every token that the saved state selects, so those need
-// no validity check.
+// Check indexes even for tokens guaranteed by the grammar.
+// Allocation failure can leave recovery at a new offset or with a partial frame.
 static bool scan_token(Scanner *s, TSLexer *lexer, const bool *valid) {
   lexer->mark_end(lexer);
   if (s->prepare_owner && !prepare_owner(s, lexer)) return false;
@@ -1838,25 +1810,16 @@ static bool scan_token(Scanner *s, TSLexer *lexer, const bool *valid) {
       return emit(lexer, i);
     }
   }
-  if (s->pending) {
-    unsigned token = s->pending;
-    s->pending = 0;
-    if (token == RESUMED_START || token == RESUMED_PREFIX) {
-      advance(lexer);
-      lexer->mark_end(lexer);
-    }
-    return emit(lexer, token);
-  }
+  if (s->splitting) return next_part(s, lexer);
+  if (s->next.token) return next_span(s, lexer);
   if (valid[TAIL_BEGIN]) {
     s->tail = true;
     return emit(lexer, TAIL_BEGIN);
   }
   if (valid[EMPTY_BOUNDARY]) {
-    s->pending = FINISHED;
+    s->next = (Span){.token = FINISHED};
     return emit(lexer, EMPTY_BOUNDARY);
   }
-  if (s->span_token) return next_span(s, lexer);
-  if (s->name_active) return name_parts(s, lexer);
   if (valid[ATTRIBUTES_BEGIN])
     return plan_duplicates(s, lexer, true) && emit(lexer, ATTRIBUTES_BEGIN);
   if (s->remaining) return next_plan(s, lexer);
@@ -1875,7 +1838,6 @@ static bool scan_token(Scanner *s, TSLexer *lexer, const bool *valid) {
   if (valid[DOCTYPE_NO_GAP] && !space(lexer->lookahead))
     return emit(lexer, tag_close(lexer) ? DOCTYPE_NO_GAP : DOCTYPE_GAP);
   if (tag_close(lexer)) {
-    // A part can be absent before > or cut off at EOF.
     const unsigned missing[][2] = {
       {DOCTYPE_NAME_ABSENT, DOCTYPE_NAME_EOF},
       {ID_MISSING, ID_EOF},
@@ -1925,8 +1887,7 @@ static bool scan_token(Scanner *s, TSLexer *lexer, const bool *valid) {
   if (valid[CDATA_BEGIN]) return scan_cdata(s, lexer);
   if (valid[COMMENT_BEGIN] || valid[COMMENT_RESUME])
     return scan_comment(s, lexer, valid[COMMENT_BEGIN]);
-  if (valid[PI_RESUME] || (valid[PI_BEGIN] && !space(lexer->lookahead)))
-    return scan_pi(s, lexer, valid[PI_RESUME] ? PI_RESUME : PI_BEGIN);
+  if (valid[PI_BEGIN]) return scan_pi(s, lexer, valid[PI_GAP]);
   if (
     (valid[LOOSE_SOLIDUS] || valid[SLASH_INVALID] || valid[END_SOLIDUS]) &&
     !valid[BARE_TEXT] &&
@@ -1983,7 +1944,6 @@ static bool scan_token(Scanner *s, TSLexer *lexer, const bool *valid) {
   }
   return scan_structure(s, lexer, valid);
 }
-// Read past the lookahead character so edits to any byte invalidate reuse.
 bool tree_sitter_html_external_scanner_scan(
   void *payload,
   TSLexer *lexer,

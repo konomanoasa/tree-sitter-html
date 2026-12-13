@@ -1388,6 +1388,10 @@
           "named": true
         },
         {
+          "type": "missing_whitespace_before_processing_instruction_data",
+          "named": true
+        },
+        {
           "type": "missing_whitespace_between_attributes",
           "named": true
         },
@@ -1421,6 +1425,10 @@
         },
         {
           "type": "surrogate_character_reference",
+          "named": true
+        },
+        {
+          "type": "trailing_question_mark_in_processing_instruction_data",
           "named": true
         },
         {
@@ -1741,9 +1749,19 @@
     }
   },
   {
-    "type": "text",
+    "type": "trailing_question_mark_in_processing_instruction_data",
     "named": true,
-    "fields": {}
+    "fields": {},
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "processing_data",
+          "named": true
+        }
+      ]
+    }
   },
   {
     "type": "unexpected_character_in_attribute_name",
@@ -2081,6 +2099,10 @@
     "named": true
   },
   {
+    "type": "missing_whitespace_before_processing_instruction_data",
+    "named": true
+  },
+  {
     "type": "missing_whitespace_between_attributes",
     "named": true
   },
@@ -2110,6 +2132,10 @@
   },
   {
     "type": "tag_open",
+    "named": true
+  },
+  {
+    "type": "text",
     "named": true
   },
   {
