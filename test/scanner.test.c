@@ -45,7 +45,7 @@ void (*ts_current_free)(void *) = test_free;
 
 typedef struct {
   TSLexer lexer;
-  const char *p;
+  const char *p, *end;
 } Input;
 
 static bool mock_eof(const TSLexer *lexer) {
@@ -58,11 +58,21 @@ static void mock_advance(TSLexer *lexer, bool skip) {
   lexer->lookahead = *++input->p;
 }
 
+static void mock_mark_end(TSLexer *lexer) {
+  Input *input = (Input *)lexer;
+  input->end = input->p;
+}
+
 static Input source(const char *text) {
   return (
     Input
   ){.p = text,
-    .lexer = {.lookahead = *text, .advance = mock_advance, .eof = mock_eof}};
+    .lexer = {
+      .lookahead = *text,
+      .advance = mock_advance,
+      .eof = mock_eof,
+      .mark_end = mock_mark_end
+    }};
 }
 
 static void round_trip(Scanner *s) {
@@ -76,6 +86,33 @@ static void round_trip(Scanner *s) {
   assert(n == tree_sitter_html_external_scanner_serialize(&restored, second));
   assert(!memcmp(buffer, second, n));
   *s = restored;
+}
+
+static void reference_and_tag_boundaries(void) {
+  Scanner s = {0};
+  const char *ref = "&#x0041;";
+  Input input = source(ref);
+  const bool data[TOKEN_COUNT] = {[DATA_REFERENCE] = true};
+  assert(scan_token(&s, &input.lexer, data));
+  assert(input.lexer.result_symbol == DATA_REFERENCE && input.end == ref);
+  assert(input.p == ref + 7);
+  round_trip(&s);
+  input = source(ref + 3);
+  const bool digits[TOKEN_COUNT] = {[REF_DIGITS] = true};
+  assert(scan_token(&s, &input.lexer, digits));
+  assert(input.lexer.result_symbol == REF_DIGITS && input.end == ref + 7);
+
+  const char *close = "/>x";
+  input = source(close);
+  const bool foreign[TOKEN_COUNT] = {[FOREIGN_SOLIDUS] = true};
+  assert(scan_solidus(&s, &input.lexer, foreign));
+  assert(
+    input.lexer.result_symbol == FOREIGN_SOLIDUS && input.end == close + 1
+  );
+  input = source(close);
+  const bool end[TOKEN_COUNT] = {[END_SOLIDUS] = true};
+  assert(scan_solidus(&s, &input.lexer, end));
+  assert(input.lexer.result_symbol == END_SOLIDUS && input.end == close + 1);
 }
 
 static bool ancestor_closing_plan(void) {
@@ -230,6 +267,7 @@ static void test_allocations(bool (*check)(void)) {
 }
 #endif
 int main(void) {
+  reference_and_tag_boundaries();
   test_allocations(ancestor_closing_plan);
   test_allocations(long_names);
   test_allocations(duplicate_attributes);

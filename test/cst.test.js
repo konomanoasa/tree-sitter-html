@@ -1,24 +1,19 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import language from "@konomanoasa/tree-sitter-html";
-import { buildParser, runTreeSitter } from "../scripts/tree-sitter.js";
+import { buildParser, createTreeSitter } from "../scripts/tree-sitter.js";
 import { createParser } from "./support/parser.js";
 
 function createUtf8Parser(t) {
-  const directory = mkdtempSync(join(tmpdir(), "html-cst-"));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const library = join(
-    directory,
-    process.platform === "win32" ? "html.dll" : "html.so",
-  );
-  buildParser(library);
-  const file = join(directory, "input.html");
+  const runner = createTreeSitter();
+  t.after(() => runner.close());
+  const library = buildParser(runner);
+  const file = join(runner.directory, "input.html");
   return (bytes, edit = "") => {
     writeFileSync(file, bytes);
-    const result = runTreeSitter([
+    const result = runner.run([
       "parse",
       "--encoding",
       "utf8",
@@ -44,6 +39,56 @@ function syntaxIssues(cst) {
     ([, from, to, kind, reason]) => [Number(from), Number(to), kind, reason],
   );
 }
+
+test("Markup delimiters occupy one anonymous leaf per character across a surrogate pair", () => {
+  const parser = createParser();
+  const source =
+    "<!DOCTYPE html><?p?><html><svg><![CDATA[😀]]><g/></svg></html>";
+  const root = parser.parse(source).rootNode;
+  assert.equal(root.hasError, false, root.toString());
+  for (const match of source.matchAll(/[<>!?/[\]]/g)) {
+    const start = match.index;
+    const leaf = root.descendantForIndex(start, start + 1);
+    assert.deepEqual(
+      [leaf.type, leaf.isNamed, leaf.startIndex, leaf.endIndex],
+      [match[0], false, start, start + 1],
+    );
+  }
+});
+
+test("a surrogate pair split between UTF-16 input buffers stays one character", () => {
+  const parser = createParser();
+  const source =
+    "<!doctype html><x-😀 b😀=😀>😀\u{1FFFE}\uD800</x-😀><script>😀</script>";
+  const namedLeaves = (node) =>
+    node.childCount
+      ? node.children.flatMap(namedLeaves)
+      : node.isNamed
+        ? [[node.type, node.startIndex, node.endIndex]]
+        : [];
+  for (let bufferSize = 2; bufferSize <= source.length; bufferSize++) {
+    const root = parser.parse(source, null, { bufferSize }).rootNode;
+    assert.deepEqual(
+      namedLeaves(root),
+      [
+        ["doctype_keyword", 2, 9],
+        ["doctype_name", 10, 14],
+        ["implied_head", 15, 15],
+        ["tag_name", 16, 20],
+        ["attribute_name", 21, 24],
+        ["attribute_text", 25, 27],
+        ["text", 28, 30],
+        ["noncharacter_in_input_stream", 30, 32],
+        ["invalid_encoding", 32, 33],
+        ["tag_name", 35, 39],
+        ["tag_name", 41, 47],
+        ["text", 48, 50],
+        ["tag_name", 52, 58],
+      ],
+      `bufferSize ${bufferSize}`,
+    );
+  }
+});
 
 test("UTF-8 byte ranges retain a leading BOM, CRLF, and distinct malformed bytes", (t) => {
   const parse = createUtf8Parser(t);
@@ -283,7 +328,82 @@ test("the document element exposes a start tag only when html is explicit", () =
   assert.equal(impliedHtml.childForFieldName("start_tag"), null);
 });
 
-test("literal ampersands are separate text leaves in content, RCDATA, attribute values and document tails", () => {
+test("anonymous HTML symbols contain only visible ASCII characters", () => {
+  for (const { type, named } of language.nodeTypeInfo) {
+    if (!named) assert.match(type, /^[!-~]+$/);
+  }
+});
+
+test("recovery reasons own each written delimiter directly at its source position", () => {
+  const parser = createParser();
+  for (const [before, spelling, after, reason] of [
+    ["", "<", "", "eof_before_tag_name"],
+    ["", "</", "", "eof_before_tag_name"],
+    ["", "<", " x", "invalid_first_character_of_tag_name"],
+    ["", "</", "!x>", "invalid_first_character_of_tag_name"],
+    ["a", "</>", "b", "missing_end_tag_name"],
+    ["</body>", "<", "br>", "content_after_body"],
+    ["<p", "/", " a>", "unexpected_solidus_in_tag"],
+    ["<p", "/", ">", "non_void_element_trailing_solidus"],
+    ["<p></p", "/", ">", "end_tag_with_trailing_solidus"],
+    ["", "<!", "doc", "incorrectly_opened_comment"],
+    ["", "<!", "[CDATA[x]]>", "cdata_in_html_content"],
+    ["<!--", ">", "", "abrupt_closing_of_empty_comment"],
+    ["<!--", "->", "", "abrupt_closing_of_empty_comment"],
+    ["<!--x", "<!--", "y-->", "nested_comment"],
+    ["<!--x", "<!-", "-->", "nested_comment"],
+    ["<?", ">", "", "invalid_first_character_of_processing_instruction_target"],
+  ]) {
+    const source = before + spelling + after;
+    const root = parser.parse(source).rootNode;
+    assert.ok(!root.hasError, source);
+    const node = root.descendantsOfType(reason)[0];
+    assert.equal(node?.text, spelling, source);
+    assert.deepEqual(
+      node.children.map((child) => [
+        child.type,
+        child.isNamed,
+        child.childCount,
+        child.startIndex,
+        child.endIndex,
+      ]),
+      (["<!--", "->"].includes(spelling) ? [spelling] : [...spelling]).map(
+        (part, index) => [
+          part,
+          false,
+          0,
+          before.length + index,
+          before.length + index + part.length,
+        ],
+      ),
+      source,
+    );
+  }
+});
+
+test("whitespace inside a delimiter prevents it from matching across the gap", () => {
+  const parser = createParser();
+  for (const [source, type, expected] of [
+    ["< /p>", "invalid_first_character_of_tag_name", "<"],
+    ["<svg/ >", "unexpected_solidus_in_tag", "/"],
+    ["<! DOCTYPE html>", "incorrectly_opened_comment", "<!"],
+    ["<!- ->", "incorrectly_opened_comment", "<!"],
+    ["<!--x-- >", "comment_text", "x-- >"],
+    ["< ?x?>", "invalid_first_character_of_tag_name", "<"],
+    ["<?x ? >", "processing_data", "? "],
+    ["<svg><![CDATA [x]]>", "incorrectly_opened_comment", "<!"],
+    ["<svg><![CDATA[x] ]>", "cdata_text", "x] ]>"],
+    ["& #65;", "text", "& #65;"],
+    ["&# x41;", "character_reference", "&#"],
+    ["&#x 41;", "character_reference", "&#x"],
+  ]) {
+    const root = parser.parse(source).rootNode;
+    assert.ok(!root.hasError, source);
+    assert.equal(root.descendantsOfType(type)[0]?.text, expected, source);
+  }
+});
+
+test("literal ampersands remain inside a single text leaf in content, RCDATA, attribute values and document tails", () => {
   for (const [before, after, type] of [
     ["<b>", "</b>", "text"],
     ["<title>", "</title>", "text"],
@@ -295,14 +415,50 @@ test("literal ampersands are separate text leaves in content, RCDATA, attribute 
     const root = createParser().parse(source).rootNode;
     assert.deepEqual(
       root.descendantsOfType(type).map((n) => [n.text, n.childCount]),
-      [
-        ["&", 0],
-        ["x", 0],
-        ["&", 0],
-      ],
+      [["&x&", 0]],
       source,
     );
   }
+});
+
+test("text that begins with a literal ampersand after an included range gap starts at the ampersand", () => {
+  const source = "<!doctype html><p>{{ x }}&y</p>";
+  const includedRanges = [
+    [0, 18],
+    [25, source.length],
+  ].map(([start, end]) => ({
+    startIndex: start,
+    endIndex: end,
+    startPosition: { row: 0, column: start },
+    endPosition: { row: 0, column: end },
+  }));
+  const root = createParser().parse(source, null, { includedRanges }).rootNode;
+  assert.deepEqual(
+    root
+      .descendantsOfType("text")
+      .map((n) => [n.startIndex, n.endIndex, n.text]),
+    [[25, 27, "&y"]],
+  );
+});
+
+test("an ampersand splits text only when it introduces a reference", () => {
+  const root = createParser().parse(
+    '<p a="abc&foo bar&amp;b">abc&foo bar&#x0041;z</p>',
+  ).rootNode;
+  assert.ok(!root.hasError);
+  assert.deepEqual(
+    root
+      .descendantsOfType(["attribute_text", "text", "character_reference"])
+      .map((n) => [n.type, n.text]),
+    [
+      ["attribute_text", "abc&foo bar"],
+      ["character_reference", "&amp;"],
+      ["attribute_text", "b"],
+      ["text", "abc&foo bar"],
+      ["character_reference", "&#x0041;"],
+      ["text", "z"],
+    ],
+  );
 });
 
 test("field lookup returns the first direct child that owns the field", () => {

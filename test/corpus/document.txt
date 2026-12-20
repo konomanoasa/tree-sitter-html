@@ -6,6 +6,7 @@ A frameset following a hidden input stays inside the same implied body
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -31,6 +32,7 @@ Cells and rows end with their group before the next group starts
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -79,6 +81,7 @@ A template between columns stays inside the explicit column group
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -111,6 +114,7 @@ Omitted document tags retain their head and body contents
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head
@@ -134,6 +138,7 @@ An omitted table body owns its rows
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -175,6 +180,7 @@ The table owns its text and one missing row issue for adjacent cells
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -208,6 +214,7 @@ Content after a written body end stays within the written html boundary
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -238,11 +245,13 @@ The second DOCTYPE remains at its written position
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   issue: (syntax_issue
     (invalid_syntax
       (misplaced_doctype
         (doctype
+          (doctype_keyword)
           name: (doctype_name)))))
   document_element: (implied_html
     head: (implied_head)
@@ -260,6 +269,7 @@ Metadata after a written head end stays before the implied body
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (element
@@ -287,6 +297,7 @@ Content after the body retains its first opening delimiter and the html end tag
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -299,8 +310,7 @@ Content after the body retains its first opening delimiter and the html end tag
       start_tag: (start_tag
         issue: (syntax_issue
           (invalid_syntax
-            (content_after_body
-              (tag_open))))
+            (content_after_body)))
         name: (tag_name))
       end_tag: (end_tag
         name: (tag_name)))
@@ -315,6 +325,7 @@ A reference after the html end belongs to the document
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -336,6 +347,7 @@ A row inside a div stays there and only the div requires a missing end
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -368,6 +380,7 @@ A form with a trailing solidus owns the following row until its written end
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -380,8 +393,7 @@ A form with a trailing solidus owns the following row until its written end
             name: (tag_name)
             issue: (syntax_issue
               (invalid_syntax
-                (non_void_element_trailing_solidus
-                  (solidus)))))
+                (non_void_element_trailing_solidus))))
           (element
             start_tag: (start_tag
               name: (tag_name))
@@ -404,10 +416,10 @@ A bogus end-tag opener before the doctype stays in the prolog
   (bogus_comment
     issue: (syntax_issue
       (invalid_syntax
-        (invalid_first_character_of_tag_name
-          (tag_open))))
+        (invalid_first_character_of_tag_name)))
     (comment_text))
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -421,6 +433,7 @@ Stray and ignored tags stay in their column group before an unfinished opener
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -446,8 +459,7 @@ Stray and ignored tags stay in their column group before an unfinished opener
               name: (tag_name))))
         issue: (syntax_issue
           (incomplete_syntax
-            (eof_before_tag_name
-              (tag_open))))
+            (eof_before_tag_name)))
         issue: (syntax_issue
           (incomplete_syntax
             (missing_end_tag)))))))
@@ -460,6 +472,7 @@ Nested tables retain their respective implied row groups
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -491,6 +504,7 @@ The table keeps its character references beside the following element
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -520,9 +534,9 @@ Ignored tags keep the following written document sections in place
 (document
   issue: (syntax_issue
     (invalid_syntax
-      (missing_end_tag_name
-        (tag_open))))
+      (missing_end_tag_name)))
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   issue: (syntax_issue
     (invalid_syntax

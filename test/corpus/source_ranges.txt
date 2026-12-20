@@ -7,7 +7,9 @@ Omitted list endings and the duplicate attribute preserve byte ranges
 
 0:0  - 0:49   document
 0:0  - 0:15     doctype
-0:0  - 0:9        "<!DOCTYPE"
+0:0  - 0:1        "<"
+0:1  - 0:2        "!"
+0:2  - 0:9        doctype_keyword `doctype`
 0:10 - 0:14       name: doctype_name `html`
 0:14 - 0:15       ">"
 0:15 - 0:49     document_element: implied_html
@@ -31,7 +33,8 @@ Omitted list endings and the duplicate attribute preserve byte ranges
 0:27 - 0:28               ">"
 0:28 - 0:29             text `B`
 0:29 - 0:34           end_tag: end_tag
-0:29 - 0:31             "</"
+0:29 - 0:30             "<"
+0:30 - 0:31             "/"
 0:31 - 0:33             name: tag_name `ul`
 0:33 - 0:34             ">"
 0:34 - 0:49         element
@@ -52,3 +55,59 @@ Omitted list endings and the duplicate attribute preserve byte ranges
 0:47 - 0:48               value: attribute_value
 0:47 - 0:48                 attribute_text `b`
 0:48 - 0:49             ">"
+
+==================
+Foreign tag delimiters, CDATA and numeric references preserve each symbol and word
+:cst
+==================
+<!doctype html><svg><path/><![CDATA[a]]></svg>&#65;&#xA0;&#X42;
+---
+
+0:0  - 0:63   document
+0:0  - 0:15     doctype
+0:0  - 0:1        "<"
+0:1  - 0:2        "!"
+0:2  - 0:9        doctype_keyword `doctype`
+0:10 - 0:14       name: doctype_name `html`
+0:14 - 0:15       ">"
+0:15 - 0:63     document_element: implied_html
+0:15 - 0:15       head: implied_head
+0:15 - 0:63       body: implied_body
+0:15 - 0:46         element
+0:15 - 0:20           start_tag: start_tag
+0:15 - 0:16             "<"
+0:16 - 0:19             name: tag_name `svg`
+0:19 - 0:20             ">"
+0:20 - 0:27           element
+0:20 - 0:27             start_tag: start_tag
+0:20 - 0:21               "<"
+0:21 - 0:25               name: tag_name `path`
+0:25 - 0:26               "/"
+0:26 - 0:27               ">"
+0:27 - 0:40           cdata_section
+0:27 - 0:28             "<"
+0:28 - 0:29             "!"
+0:29 - 0:30             "["
+0:30 - 0:35             cdata_keyword `CDATA`
+0:35 - 0:36             "["
+0:36 - 0:37             cdata_text `a`
+0:37 - 0:38             "]"
+0:38 - 0:39             "]"
+0:39 - 0:40             ">"
+0:40 - 0:46           end_tag: end_tag
+0:40 - 0:41             "<"
+0:41 - 0:42             "/"
+0:42 - 0:45             name: tag_name `svg`
+0:45 - 0:46             ">"
+0:46 - 0:51         character_reference
+0:46 - 0:48           "&#"
+0:48 - 0:50           digits: reference_digits `65`
+0:50 - 0:51           ";"
+0:51 - 0:57         character_reference
+0:51 - 0:54           "&#x"
+0:54 - 0:56           digits: reference_digits `A0`
+0:56 - 0:57           ";"
+0:57 - 0:63         character_reference
+0:57 - 0:60           "&#X"
+0:60 - 0:62           digits: reference_digits `42`
+0:62 - 0:63           ";"

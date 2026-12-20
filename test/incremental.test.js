@@ -477,6 +477,54 @@ for (const { name, initial, edits } of [
     ],
   },
   {
+    name: "splitting and rejoining a misplaced DOCTYPE changes its declaration kind",
+    initial: "x<!DoCtYpE html>",
+    edits: [
+      { offset: 3, deleteCount: 0, insert: " " },
+      { offset: 3, deleteCount: 1, insert: "" },
+    ],
+  },
+  {
+    name: "editing a foreign declaration and its closing brackets restores CDATA and the self-closing child",
+    initial: "<svg><![CDATA[x]]><a/></svg>",
+    edits: [
+      { offset: 8, deleteCount: 1, insert: "c" },
+      { offset: 8, deleteCount: 1, insert: "C" },
+      { offset: 15, deleteCount: 1, insert: "" },
+      { offset: 15, deleteCount: 0, insert: "]" },
+      { offset: 21, deleteCount: 0, insert: " " },
+      { offset: 21, deleteCount: 1, insert: "" },
+    ],
+  },
+  {
+    name: "changing the overlap between a nested opener and the comment close moves both boundaries",
+    initial: "<!--x<!--!>",
+    edits: [
+      { offset: 9, deleteCount: 1, insert: "-" },
+      { offset: 9, deleteCount: 0, insert: "-" },
+      { offset: 9, deleteCount: 2, insert: "!" },
+    ],
+  },
+  {
+    name: "completing and removing a named reference splits and rejoins literal text",
+    initial: "<p>abc&am bar</p>",
+    edits: [
+      { offset: 9, deleteCount: 0, insert: "p;" },
+      { offset: 9, deleteCount: 2, insert: "" },
+    ],
+  },
+  {
+    name: "editing numeric reference prefixes in an attribute and text preserves the digit fields",
+    initial: "<p a=&#65;>&#x41;</p>",
+    edits: [
+      { offset: 13, deleteCount: 1, insert: "" },
+      { offset: 13, deleteCount: 0, insert: "X" },
+      { offset: 7, deleteCount: 0, insert: "x" },
+      { offset: 6, deleteCount: 1, insert: "" },
+      { offset: 6, deleteCount: 1, insert: "#" },
+    ],
+  },
+  {
     name: "editing processing instruction whitespace and question marks repairs the two data issues independently",
     initial: "<?x?>",
     edits: [
@@ -654,8 +702,8 @@ test("successive multiline Unicode edits preserve fields, positions and diagnost
   const incremental = createParser();
   let source = "<!doctype html>\r\n<p>海🙂\r\n&amp;</p>";
   let tree = incremental.parse(source);
-  function position(text, index) {
-    const lines = text.slice(0, index).split("\n");
+  function point(source, index) {
+    const lines = source.slice(0, index).split("\n");
     return { row: lines.length - 1, column: lines.at(-1).length };
   }
   for (const [before, after] of [
@@ -672,9 +720,9 @@ test("successive multiline Unicode edits preserve fields, positions and diagnost
       startIndex: start,
       oldEndIndex: end,
       newEndIndex: start + after.length,
-      startPosition: position(source, start),
-      oldEndPosition: position(source, end),
-      newEndPosition: position(updated, start + after.length),
+      startPosition: point(source, start),
+      oldEndPosition: point(source, end),
+      newEndPosition: point(updated, start + after.length),
     });
     source = updated;
     tree = incremental.parse(source, tree);

@@ -44,12 +44,7 @@
     ";"
   ] @character.special)
 
-[
-  (comment_text)
-  (comment_marker)
-  (comment_end)
-  (declaration_open)
-] @comment
+(comment_text) @comment
 
 (comment
   [
@@ -59,7 +54,8 @@
 
 (bogus_comment
   [
-    "<?"
+    "<"
+    "?"
     ">"
   ] @comment)
 
@@ -67,7 +63,39 @@
   issue: (syntax_issue
     (invalid_syntax
       (invalid_first_character_of_tag_name
-        (tag_open) @comment))))
+        [
+          "<"
+          "/"
+        ] @comment))))
+
+[
+  (incorrectly_opened_comment
+    [
+      "<"
+      "!"
+    ] @comment)
+  (cdata_in_html_content
+    [
+      "<"
+      "!"
+    ] @comment)
+  (nested_comment
+    [
+      "<!--"
+      "<"
+      "!"
+      "-"
+    ] @comment)
+  (abrupt_closing_of_empty_comment
+    [
+      "->"
+      ">"
+    ] @comment)
+  (incorrectly_closed_comment
+    "--!>" @comment)
+  (invalid_first_character_of_processing_instruction_target
+    ">" @comment)
+]
 
 [
   (doctype_name
@@ -77,40 +105,53 @@
 
 [
   (doctype_keyword)
+  (cdata_keyword)
   (processing_target
     !issue)
 ] @keyword
 
 (doctype
-  "<!DOCTYPE" @keyword)
+  [
+    "<"
+    "!"
+    ">"
+  ] @punctuation.delimiter)
 
 [
   (start_tag
     [
       "<"
-      ">"
       "/"
-      "/>"
+      ">"
     ] @tag.delimiter)
   (end_tag
     [
-      "</"
+      "<"
+      "/"
       ">"
     ] @tag.delimiter)
   (content_after_body
-    (tag_open) @tag.delimiter)
-  (solidus) @tag.delimiter
+    "<" @tag.delimiter)
+  (unexpected_solidus_in_tag
+    "/" @tag.delimiter)
+  (non_void_element_trailing_solidus
+    "/" @tag.delimiter)
+  (end_tag_with_trailing_solidus
+    "/" @tag.delimiter)
 ]
 
 (processing_instruction
   [
-    "<?"
-    "?>"
+    "<"
+    "?"
     ">"
   ] @punctuation.delimiter)
 
 (cdata_section
   [
-    "<![CDATA["
-    "]]>"
+    "<"
+    "!"
+    "["
+    "]"
+    ">"
   ] @punctuation.delimiter)

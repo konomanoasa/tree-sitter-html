@@ -34,6 +34,7 @@ test("declaration and DOCTYPE prefixes are incomplete only while an EOF append c
   for (const [input, outcome] of [
     ["<!", "incomplete_syntax"],
     ["<![CDATA", "invalid_syntax"],
+    ["<svg><![cdata[x]]></svg>", "invalid_syntax"],
   ]) {
     const reason = parser
       .parse(input)
@@ -96,17 +97,18 @@ test("unquoted source after a public identifier is a system identifier, and afte
   }
 });
 
+const commonPrefixBytes = 2048;
+const longPrefix = "a".repeat(commonPrefixBytes);
+
 test("names with long common prefixes compare in full", () => {
-  const commonPrefixLength = 2048;
-  const prefix = "a".repeat(commonPrefixLength);
-  const tag = `x-long-${prefix}`;
+  const tag = `x-long-${longPrefix}`;
   const doc = createParser().parse(
-    `<${tag} ${prefix}x ${prefix}y ${prefix}x></${tag}>`,
+    `<${tag} ${longPrefix}x ${longPrefix}y ${longPrefix}x></${tag}>`,
   ).rootNode;
   assert.ok(!doc.hasError);
   assert.deepEqual(
     doc.descendantsOfType("duplicate_attribute").map((n) => n.text),
-    [`${prefix}x`],
+    [`${longPrefix}x`],
   );
 });
 
@@ -181,7 +183,11 @@ test("a solidus after any unquoted value part stays in the value", () => {
         [["a", source.indexOf(" a>") + 1]],
         source,
       );
-      assert.equal(root.descendantsOfType("solidus").length, 0, source);
+      assert.equal(
+        root.descendantsOfType("unexpected_solidus_in_tag").length,
+        0,
+        source,
+      );
     }
     const source = `<!doctype html><svg a=v${part}/>x</svg>`;
     const svg = parser.parse(source).rootNode.descendantsOfType("element")[0];
@@ -213,11 +219,7 @@ test("the first matching arbitrary end tag closes the nearest open element", () 
   for (const [opening, child, end] of [
     ["x-a", "x-b", "X-A"],
     ["other", "inner", "OTHER"],
-    [
-      `x-${"a".repeat(2048)}x`,
-      `x-${"a".repeat(2048)}y`,
-      `X-${"a".repeat(2048)}x`,
-    ],
+    [`x-${longPrefix}x`, `x-${longPrefix}y`, `X-${longPrefix}x`],
   ]) {
     const start = `<${opening}><${child}>`;
     const firstEnd = `</${end}>`;

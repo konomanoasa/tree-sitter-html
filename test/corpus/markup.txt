@@ -6,6 +6,7 @@ An extra hyphen belongs to the comment text
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -23,6 +24,7 @@ A processing instruction retains its target and data
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -42,15 +44,20 @@ Processing instructions distinguish missing whitespace and trailing data from th
 
 0:0  - 0:40   document
 0:0  - 0:15     doctype
-0:0  - 0:9        "<!DOCTYPE"
+0:0  - 0:1        "<"
+0:1  - 0:2        "!"
+0:2  - 0:9        doctype_keyword `doctype`
 0:10 - 0:14       name: doctype_name `html`
 0:14 - 0:15       ">"
 0:15 - 0:20     processing_instruction
-0:15 - 0:17       "<?"
+0:15 - 0:16       "<"
+0:16 - 0:17       "?"
 0:17 - 0:18       target: processing_target `x`
-0:18 - 0:20       "?>"
+0:18 - 0:19       "?"
+0:19 - 0:20       ">"
 0:20 - 0:26     processing_instruction
-0:20 - 0:22       "<?"
+0:20 - 0:21       "<"
+0:21 - 0:22       "?"
 0:22 - 0:23       target: processing_target `x`
 0:23 - 0:23       issue: syntax_issue
 0:23 - 0:23         invalid_syntax
@@ -58,16 +65,19 @@ Processing instructions distinguish missing whitespace and trailing data from th
 0:23 - 0:25       data: processing_data `?y`
 0:25 - 0:26       ">"
 0:26 - 0:34     processing_instruction
-0:26 - 0:28       "<?"
+0:26 - 0:27       "<"
+0:27 - 0:28       "?"
 0:28 - 0:29       target: processing_target `x`
 0:30 - 0:31       data: processing_data `a`
 0:31 - 0:32       issue: syntax_issue
 0:31 - 0:32         invalid_syntax
 0:31 - 0:32           trailing_question_mark_in_processing_instruction_data
 0:31 - 0:32             processing_data `?`
-0:32 - 0:34       "?>"
+0:32 - 0:33       "?"
+0:33 - 0:34       ">"
 0:34 - 0:40     processing_instruction
-0:34 - 0:36       "<?"
+0:34 - 0:35       "<"
+0:35 - 0:36       "?"
 0:36 - 0:37       target: processing_target `x`
 0:37 - 0:37       issue: syntax_issue
 0:37 - 0:37         invalid_syntax
@@ -76,7 +86,8 @@ Processing instructions distinguish missing whitespace and trailing data from th
 0:37 - 0:38         invalid_syntax
 0:37 - 0:38           trailing_question_mark_in_processing_instruction_data
 0:37 - 0:38             processing_data `?`
-0:38 - 0:40       "?>"
+0:38 - 0:39       "?"
+0:39 - 0:40       ">"
 0:40 - 0:40     document_element: implied_html
 0:40 - 0:40       head: implied_head
 0:40 - 0:40       body: implied_body
@@ -89,6 +100,7 @@ A legacy-compatible system identifier retains its quoted contents
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name)
     (doctype_keyword)
     system_identifier: (doctype_identifier
@@ -105,6 +117,7 @@ Closing a script escape immediately leaves the following paragraph outside the s
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head
@@ -130,6 +143,7 @@ Script double escaping preserves the first matching end tag as text
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -151,6 +165,7 @@ A nested comment opener stays inside the outer comment
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -161,8 +176,7 @@ A nested comment opener stays inside the outer comment
         (comment_text)
         issue: (syntax_issue
           (invalid_syntax
-            (nested_comment
-              (comment_marker))))
+            (nested_comment)))
         (comment_text)))))
 
 ==================
@@ -173,6 +187,7 @@ EOF in escaped script text retains the text and both incomplete issues
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head
@@ -216,6 +231,7 @@ A nonconforming system identifier cut short by a greater-than sign keeps its quo
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name)
     (doctype_keyword)
     issue: (syntax_issue
@@ -242,6 +258,7 @@ An empty end tag between words keeps its written delimiter
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -252,8 +269,7 @@ An empty end tag between words keeps its written delimiter
         (text)
         issue: (syntax_issue
           (invalid_syntax
-            (missing_end_tag_name
-              (tag_open))))
+            (missing_end_tag_name)))
         (text)))))
 
 ==================
@@ -264,6 +280,7 @@ A nonconforming system identifier retains its quoted source
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name)
     (doctype_keyword)
     issue: (syntax_issue
@@ -301,13 +318,13 @@ A nested comment opener shares its hyphen run with the real closing delimiter
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   (comment
     (comment_text)
     issue: (syntax_issue
       (invalid_syntax
-        (nested_comment
-          (comment_marker)))))
+        (nested_comment))))
   document_element: (implied_html
     head: (implied_head)
     body: (implied_body
@@ -324,18 +341,17 @@ A failed declaration prefix cannot start a second markup keyword
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   (bogus_comment
     issue: (syntax_issue
       (invalid_syntax
-        (incorrectly_opened_comment
-          (declaration_open))))
+        (incorrectly_opened_comment)))
     (comment_text))
   (bogus_comment
     issue: (syntax_issue
       (invalid_syntax
-        (incorrectly_opened_comment
-          (declaration_open))))
+        (incorrectly_opened_comment)))
     (comment_text))
   document_element: (implied_html
     head: (implied_head)
@@ -346,29 +362,38 @@ A failed declaration prefix cannot start a second markup keyword
 
 ==================
 An overlapping incorrect comment close leaves the next element outside
+:cst
 ==================
-<!doctype html><!--x<!--!><br>
+<!DoCtYpE html><!--x<!--!><br>
 ---
 
-(document
-  (doctype
-    name: (doctype_name))
-  (comment
-    (comment_text)
-    issue: (syntax_issue
-      (invalid_syntax
-        (nested_comment
-          (comment_marker))))
-    issue: (syntax_issue
-      (invalid_syntax
-        (incorrectly_closed_comment
-          (comment_end)))))
-  document_element: (implied_html
-    head: (implied_head)
-    body: (implied_body
-      (element
-        start_tag: (start_tag
-          name: (tag_name))))))
+0:0  - 0:30   document
+0:0  - 0:15     doctype
+0:0  - 0:1        "<"
+0:1  - 0:2        "!"
+0:2  - 0:9        doctype_keyword `DoCtYpE`
+0:10 - 0:14       name: doctype_name `html`
+0:14 - 0:15       ">"
+0:15 - 0:26     comment
+0:15 - 0:19       "<!--"
+0:19 - 0:20       comment_text `x`
+0:20 - 0:22       issue: syntax_issue
+0:20 - 0:22         invalid_syntax
+0:20 - 0:22           nested_comment
+0:20 - 0:21             "<"
+0:21 - 0:22             "!"
+0:22 - 0:26       issue: syntax_issue
+0:22 - 0:26         invalid_syntax
+0:22 - 0:26           incorrectly_closed_comment
+0:22 - 0:26             "--!>"
+0:26 - 0:30     document_element: implied_html
+0:26 - 0:26       head: implied_head
+0:26 - 0:30       body: implied_body
+0:26 - 0:30         element
+0:26 - 0:30           start_tag: start_tag
+0:26 - 0:27             "<"
+0:27 - 0:29             name: tag_name `br`
+0:29 - 0:30             ">"
 
 ==================
 A processing target that can still be extended at EOF stays repairable
@@ -397,6 +422,7 @@ A second question mark before EOF establishes missing whitespace but leaves the 
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   (processing_instruction
     target: (processing_target)
@@ -410,3 +436,24 @@ A second question mark before EOF establishes missing whitespace but leaves the 
   document_element: (implied_html
     head: (implied_head)
     body: (implied_body)))
+
+==================
+A DOCTYPE immediately after text belongs to a misplaced declaration issue
+==================
+<!doctype html>x<!DoCtYpE html>
+---
+
+(document
+  (doctype
+    (doctype_keyword)
+    name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (implied_body
+      (text)
+      issue: (syntax_issue
+        (invalid_syntax
+          (misplaced_doctype
+            (doctype
+              (doctype_keyword)
+              name: (doctype_name))))))))

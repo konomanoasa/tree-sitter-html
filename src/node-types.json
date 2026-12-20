@@ -2,17 +2,7 @@
   {
     "type": "abrupt_closing_of_empty_comment",
     "named": true,
-    "fields": {},
-    "children": {
-      "multiple": false,
-      "required": true,
-      "types": [
-        {
-          "type": "comment_end",
-          "named": true
-        }
-      ]
-    }
+    "fields": {}
   },
   {
     "type": "attribute",
@@ -75,6 +65,11 @@
         }
       ]
     }
+  },
+  {
+    "type": "attribute_text",
+    "named": true,
+    "fields": {}
   },
   {
     "type": "attribute_value",
@@ -145,17 +140,7 @@
   {
     "type": "cdata_in_html_content",
     "named": true,
-    "fields": {},
-    "children": {
-      "multiple": false,
-      "required": true,
-      "types": [
-        {
-          "type": "declaration_open",
-          "named": true
-        }
-      ]
-    }
+    "fields": {}
   },
   {
     "type": "cdata_section",
@@ -174,8 +159,12 @@
     },
     "children": {
       "multiple": true,
-      "required": false,
+      "required": true,
       "types": [
+        {
+          "type": "cdata_keyword",
+          "named": true
+        },
         {
           "type": "cdata_text",
           "named": true
@@ -284,10 +273,6 @@
           "named": true
         },
         {
-          "type": "tag_open",
-          "named": true
-        },
-        {
           "type": "text",
           "named": true
         }
@@ -360,8 +345,8 @@
       }
     },
     "children": {
-      "multiple": false,
-      "required": false,
+      "multiple": true,
+      "required": true,
       "types": [
         {
           "type": "doctype_keyword",
@@ -658,16 +643,6 @@
           }
         ]
       }
-    },
-    "children": {
-      "multiple": true,
-      "required": false,
-      "types": [
-        {
-          "type": "solidus",
-          "named": true
-        }
-      ]
     }
   },
   {
@@ -688,32 +663,12 @@
   {
     "type": "end_tag_with_trailing_solidus",
     "named": true,
-    "fields": {},
-    "children": {
-      "multiple": false,
-      "required": true,
-      "types": [
-        {
-          "type": "solidus",
-          "named": true
-        }
-      ]
-    }
+    "fields": {}
   },
   {
     "type": "eof_before_tag_name",
     "named": true,
-    "fields": {},
-    "children": {
-      "multiple": false,
-      "required": true,
-      "types": [
-        {
-          "type": "tag_open",
-          "named": true
-        }
-      ]
-    }
+    "fields": {}
   },
   {
     "type": "implied_body",
@@ -1149,32 +1104,12 @@
   {
     "type": "incorrectly_closed_comment",
     "named": true,
-    "fields": {},
-    "children": {
-      "multiple": false,
-      "required": true,
-      "types": [
-        {
-          "type": "comment_end",
-          "named": true
-        }
-      ]
-    }
+    "fields": {}
   },
   {
     "type": "incorrectly_opened_comment",
     "named": true,
-    "fields": {},
-    "children": {
-      "multiple": false,
-      "required": true,
-      "types": [
-        {
-          "type": "declaration_open",
-          "named": true
-        }
-      ]
-    }
+    "fields": {}
   },
   {
     "type": "invalid_doctype_name",
@@ -1197,12 +1132,8 @@
     "fields": {},
     "children": {
       "multiple": false,
-      "required": true,
+      "required": false,
       "types": [
-        {
-          "type": "comment_end",
-          "named": true
-        },
         {
           "type": "processing_target",
           "named": true
@@ -1213,17 +1144,7 @@
   {
     "type": "invalid_first_character_of_tag_name",
     "named": true,
-    "fields": {},
-    "children": {
-      "multiple": false,
-      "required": true,
-      "types": [
-        {
-          "type": "tag_open",
-          "named": true
-        }
-      ]
-    }
+    "fields": {}
   },
   {
     "type": "invalid_processing_instruction_target",
@@ -1492,47 +1413,17 @@
   {
     "type": "missing_end_tag_name",
     "named": true,
-    "fields": {},
-    "children": {
-      "multiple": false,
-      "required": true,
-      "types": [
-        {
-          "type": "tag_open",
-          "named": true
-        }
-      ]
-    }
+    "fields": {}
   },
   {
     "type": "nested_comment",
     "named": true,
-    "fields": {},
-    "children": {
-      "multiple": false,
-      "required": true,
-      "types": [
-        {
-          "type": "comment_marker",
-          "named": true
-        }
-      ]
-    }
+    "fields": {}
   },
   {
     "type": "non_void_element_trailing_solidus",
     "named": true,
-    "fields": {},
-    "children": {
-      "multiple": false,
-      "required": true,
-      "types": [
-        {
-          "type": "solidus",
-          "named": true
-        }
-      ]
-    }
+    "fields": {}
   },
   {
     "type": "noncharacter_character_reference",
@@ -1680,10 +1571,6 @@
         {
           "type": "attribute",
           "named": true
-        },
-        {
-          "type": "solidus",
-          "named": true
         }
       ]
     }
@@ -1747,6 +1634,11 @@
         }
       ]
     }
+  },
+  {
+    "type": "text",
+    "named": true,
+    "fields": {}
   },
   {
     "type": "trailing_question_mark_in_processing_instruction_data",
@@ -1841,17 +1733,7 @@
   {
     "type": "unexpected_solidus_in_tag",
     "named": true,
-    "fields": {},
-    "children": {
-      "multiple": false,
-      "required": true,
-      "types": [
-        {
-          "type": "solidus",
-          "named": true
-        }
-      ]
-    }
+    "fields": {}
   },
   {
     "type": "unexpected_start_tag",
@@ -1899,6 +1781,10 @@
     }
   },
   {
+    "type": "!",
+    "named": false
+  },
+  {
     "type": "\"",
     "named": false
   },
@@ -1923,15 +1809,23 @@
     "named": false
   },
   {
+    "type": "-",
+    "named": false
+  },
+  {
+    "type": "--!>",
+    "named": false
+  },
+  {
     "type": "-->",
     "named": false
   },
   {
-    "type": "/",
+    "type": "->",
     "named": false
   },
   {
-    "type": "/>",
+    "type": "/",
     "named": false
   },
   {
@@ -1947,22 +1841,6 @@
     "named": false
   },
   {
-    "type": "<!DOCTYPE",
-    "named": false
-  },
-  {
-    "type": "<![CDATA[",
-    "named": false
-  },
-  {
-    "type": "</",
-    "named": false
-  },
-  {
-    "type": "<?",
-    "named": false
-  },
-  {
     "type": "=",
     "named": false
   },
@@ -1971,11 +1849,15 @@
     "named": false
   },
   {
-    "type": "?>",
+    "type": "?",
     "named": false
   },
   {
-    "type": "]]>",
+    "type": "[",
+    "named": false
+  },
+  {
+    "type": "]",
     "named": false
   },
   {
@@ -1983,19 +1865,11 @@
     "named": true
   },
   {
-    "type": "attribute_text",
+    "type": "cdata_keyword",
     "named": true
   },
   {
     "type": "cdata_text",
-    "named": true
-  },
-  {
-    "type": "comment_end",
-    "named": true
-  },
-  {
-    "type": "comment_marker",
     "named": true
   },
   {
@@ -2004,10 +1878,6 @@
   },
   {
     "type": "control_character_in_input_stream",
-    "named": true
-  },
-  {
-    "type": "declaration_open",
     "named": true
   },
   {
@@ -2123,19 +1993,7 @@
     "named": true
   },
   {
-    "type": "solidus",
-    "named": true
-  },
-  {
     "type": "tag_name_text",
-    "named": true
-  },
-  {
-    "type": "tag_open",
-    "named": true
-  },
-  {
-    "type": "text",
     "named": true
   },
   {

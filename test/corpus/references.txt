@@ -6,6 +6,7 @@ RCDATA recognizes named references and RAWTEXT retains their spelling
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -34,6 +35,7 @@ An ambiguous ampersand inside an attribute stays literal
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -46,7 +48,6 @@ An ambiguous ampersand inside an attribute stays literal
           (attribute
             name: (attribute_name)
             value: (attribute_value
-              (attribute_text)
               (attribute_text))))))))
 
 ==================
@@ -59,6 +60,7 @@ Whitespace references preserve document sections and the open column group
   (character_reference
     name: (reference_name))
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (element
@@ -98,6 +100,7 @@ Unknown names and surrogate numeric references keep their source
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)

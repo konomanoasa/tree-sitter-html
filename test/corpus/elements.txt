@@ -6,6 +6,7 @@ Foreign self-closing child has no end tag
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -29,6 +30,7 @@ MathML text children switch to HTML while mglyph stays foreign
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -58,6 +60,7 @@ Annotation encoding decodes character references before entering HTML
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -91,6 +94,7 @@ Options and option groups close before their next sibling
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -127,6 +131,7 @@ An hr start ends an option and its group
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -156,6 +161,7 @@ Table rows in a head template retain their source parent
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head
@@ -185,6 +191,7 @@ Disabled scripting retains markup in body noscript
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -211,6 +218,7 @@ Each description list owns its own terms and definitions
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -249,6 +257,7 @@ Omitted list-item end tags preserve two siblings
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -277,6 +286,7 @@ A nested menu owns its items and the last paragraph ends with its item
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -318,6 +328,7 @@ An ancestor end tag preserves the inner element
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -345,6 +356,7 @@ An image element retains its own name and written end
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -373,6 +385,7 @@ An ancestor end closes required descendants across a template
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -414,6 +427,7 @@ A section cannot hide the custom name of its ancestor
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -443,6 +457,7 @@ An unexpected end tag stays between its neighboring text
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -468,6 +483,7 @@ Unknown end tag preserves text and the matching custom end tag
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -493,6 +509,7 @@ A custom ancestor end tag closes the unterminated child
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -518,6 +535,7 @@ Crossing formatting tags preserve written source order
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -549,6 +567,7 @@ An HTML name inside SVG stays foreign until the matching end
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -576,6 +595,7 @@ A second body tag retains its attributes without opening a new body
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -604,6 +624,7 @@ A paragraph ends before a table and the text follows the table
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -627,6 +648,7 @@ A paragraph needs an end immediately inside a custom element
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -652,6 +674,7 @@ A required inline end keeps a table inside its written paragraph
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -681,6 +704,7 @@ Ruby annotations and select separators stay inside intervening spans
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -728,6 +752,7 @@ A different heading name leaves the heading open at EOF
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -754,6 +779,7 @@ A list item does not end a paragraph before the end of its parent
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -782,6 +808,7 @@ Ordinary HTML and foreign integration parents have different paragraph endings
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -829,6 +856,7 @@ A reserved custom element name allows a paragraph to end with its parent
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -851,6 +879,7 @@ A void child leaves its select and optional parents open
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -879,6 +908,7 @@ An ancestor dd end cannot substitute for a following dd start
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -910,6 +940,7 @@ A misplaced doctype in SVG and integrated void elements retain their owners
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)
@@ -921,6 +952,7 @@ A misplaced doctype in SVG and integrated void elements retain their owners
           (invalid_syntax
             (misplaced_doctype
               (doctype
+                (doctype_keyword)
                 name: (doctype_name)))))
         (element
           start_tag: (start_tag
@@ -944,6 +976,7 @@ Appended input cannot end elements after PLAINTEXT begins
 
 (document
   (doctype
+    (doctype_keyword)
     name: (doctype_name))
   document_element: (implied_html
     head: (implied_head)

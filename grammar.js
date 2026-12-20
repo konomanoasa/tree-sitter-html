@@ -31,9 +31,13 @@ for (const [key, reason] of Object.entries(numericIssues)) {
     ];
 }
 
+function delimiter(symbol) {
+  return (token) => alias(token, symbol);
+}
+
 const problems = {
-  resumed_start: ["invalid_syntax", "content_after_body", "tag_open"],
-  resumed_prefix: ["incomplete_syntax", "content_after_body", "tag_open"],
+  resumed_start: ["invalid_syntax", "content_after_body", delimiter("<")],
+  resumed_prefix: ["incomplete_syntax", "content_after_body", delimiter("<")],
   first_bad_pi: [
     "invalid_syntax",
     "invalid_first_character_of_processing_instruction_target",
@@ -41,18 +45,31 @@ const problems = {
   ],
   control_source: ["invalid_syntax", "control_character_in_input_stream"],
   noncharacter_source: ["invalid_syntax", "noncharacter_in_input_stream"],
-  loose_solidus: ["invalid_syntax", "unexpected_solidus_in_tag", "solidus"],
-  unfinished_open: ["incomplete_syntax", "eof_before_tag_name", "tag_open"],
+  loose_solidus: [
+    "invalid_syntax",
+    "unexpected_solidus_in_tag",
+    delimiter("/"),
+  ],
+  unfinished_open: [
+    "incomplete_syntax",
+    "eof_before_tag_name",
+    (token, $) =>
+      choice(alias(token, "<"), seq($._unfinished_end_open, "<", "/")),
+  ],
   invalid_open: [
     "invalid_syntax",
     "invalid_first_character_of_tag_name",
-    "tag_open",
+    delimiter("<"),
   ],
-  empty_end_name: ["invalid_syntax", "missing_end_tag_name", "tag_open"],
+  empty_end_name: [
+    "invalid_syntax",
+    "missing_end_tag_name",
+    (token) => seq(token, "<", "/", ">"),
+  ],
   bad_end_open: [
     "invalid_syntax",
     "invalid_first_character_of_tag_name",
-    "tag_open",
+    (token) => seq(token, "<", "/"),
   ],
   invalid_doctype: ["invalid_syntax", "invalid_doctype_name", "doctype_name"],
   doctype_name_prefix: [
@@ -111,14 +128,18 @@ const problems = {
   bogus_declaration: [
     "invalid_syntax",
     "incorrectly_opened_comment",
-    "declaration_open",
+    (token) => seq(token, "<", "!"),
   ],
   declaration_prefix: [
     "incomplete_syntax",
     "incorrectly_opened_comment",
-    "declaration_open",
+    (token) => seq(token, "<", "!"),
   ],
-  bogus_cdata: ["invalid_syntax", "cdata_in_html_content", "declaration_open"],
+  bogus_cdata: [
+    "invalid_syntax",
+    "cdata_in_html_content",
+    (token) => seq(token, "<", "!"),
+  ],
   reserved_pi: [
     "invalid_syntax",
     "disallowed_processing_instruction_target",
@@ -130,7 +151,11 @@ const problems = {
     "processing_target",
   ],
   cdata_eof: ["incomplete_syntax", "missing_cdata_close"],
-  end_solidus: ["invalid_syntax", "end_tag_with_trailing_solidus", "solidus"],
+  end_solidus: [
+    "invalid_syntax",
+    "end_tag_with_trailing_solidus",
+    delimiter("/"),
+  ],
   doctype_absent: ["invalid_syntax", "missing_doctype"],
   doctype_eof: ["incomplete_syntax", "missing_doctype"],
   comment_eof: ["incomplete_syntax", "missing_comment_close"],
@@ -138,14 +163,23 @@ const problems = {
   comment_abrupt: [
     "invalid_syntax",
     "abrupt_closing_of_empty_comment",
-    "comment_end",
+    (token) => seq(token, choice("->", ">")),
   ],
   comment_incorrect: [
     "invalid_syntax",
     "incorrectly_closed_comment",
-    "comment_end",
+    (token) => seq(token, "--!>"),
   ],
-  comment_nested: ["invalid_syntax", "nested_comment", "comment_marker"],
+  comment_nested: [
+    "invalid_syntax",
+    "nested_comment",
+    (token, $) =>
+      choice(
+        seq(token, "<!--"),
+        seq($._comment_nested_one_dash, "<", "!", "-"),
+        seq($._comment_nested_no_dash, "<", "!"),
+      ),
+  ],
   pi_gap: [
     "invalid_syntax",
     "missing_whitespace_before_processing_instruction_data",
@@ -159,7 +193,7 @@ const problems = {
   slash_invalid: [
     "invalid_syntax",
     "non_void_element_trailing_solidus",
-    "solidus",
+    delimiter("/"),
   ],
   quote_eof: ["incomplete_syntax", "missing_attribute_quote"],
   tag_eof: ["incomplete_syntax", "missing_tag_close"],
@@ -213,23 +247,28 @@ const splitLexemes = {
   bad_pi: targetCharacterIssue,
 };
 function problemRules(key, spec) {
-  const [outcome, reason, leaf] = spec;
+  const [outcome, reason, source] = spec;
+  const token = `_${key}`;
+  const inner = `_${key}_reason`;
   const result = issueRules(key, outcome, ($) =>
-    alias($[leaf ? `_${key}_reason` : `_${key}`], $[reason]),
+    alias($[source ? inner : token], $[reason]),
   );
-  if (!leaf) return result;
+  if (!source) return result;
   const fragments = splitLexemes[key];
   if (!fragments)
     return {
       ...result,
-      [`_${key}_reason`]: ($) => alias($[`_${key}`], $[leaf]),
+      [inner]: ($) =>
+        typeof source === "function"
+          ? source($[token], $)
+          : alias($[token], $[source]),
     };
   return {
     ...result,
-    [`_${key}_reason`]: ($) => alias($[`source_${key}`], $[leaf]),
+    [inner]: ($) => alias($[`source_${key}`], $[source]),
     [`source_${key}`]: ($) =>
       seq(
-        $[`_${key}`],
+        $[token],
         optional(seq($._fragment_begin, fragments($), $._fragment_end)),
       ),
   };
@@ -280,14 +319,8 @@ function sourceProblems($) {
   return [issue($, "decode_error"), ...characterProblems($)];
 }
 
-// Fieldless runs keep field lookup out of child nodes.
-// Tree balancing can move sequence aliases.
 function contentRun(...nodes) {
   return prec.right(repeat1(choice(...nodes)));
-}
-
-function dataText($) {
-  return [alias($._data_text, $.text), $._ampersand];
 }
 
 function sectionItems($, ...children) {
@@ -310,7 +343,7 @@ function bodyItems($, kind) {
     $.bogus_comment,
     $.processing_instruction,
     $.character_reference,
-    ...dataText($),
+    $.text,
   ];
   const issues = [
     issue($, "empty_end_name"),
@@ -385,7 +418,6 @@ function valueParts($, text) {
     contentRun(
       alias(text, $.attribute_text),
       alias($.attribute_reference, $.character_reference),
-      alias("&", $.attribute_text),
     ),
     ...sourceProblems($),
   );
@@ -414,9 +446,10 @@ function splitName($, key, ...parts) {
 function contents($, kind, open) {
   if (kind === "void") return seq(open, $._empty_boundary);
   if (["raw", "script", "rcdata"].includes(kind)) {
-    const nodes = [alias($._raw_text, $.text)];
-    if (kind === "rcdata")
-      nodes.push($.character_reference, alias("&", $.text));
+    const nodes =
+      kind === "rcdata"
+        ? [alias($.rcdata_text, $.text), $.character_reference]
+        : [alias($._raw_text, $.text)];
     return seq(
       open,
       repeat(choice(contentRun(...nodes), ...sourceProblems($))),
@@ -469,7 +502,8 @@ export default grammar({
     $._plan_plain,
     $._plan_duplicate,
     $._has_assignment,
-    $._slash_gt,
+    $._foreign_solidus,
+    $._unfinished_end_open,
     $._missing_end,
     $._unfinished_element,
 
@@ -495,12 +529,13 @@ export default grammar({
     $._comment_begin,
     $._comment_resume,
     $._comment_content,
-    $._comment_end,
+    $._comment_nested_one_dash,
+    $._comment_nested_no_dash,
     $._pi_begin,
     $._pi_data,
     $._bogus_eof,
     $._bare_begin,
-    $._initial_doctype_open,
+    $._doctype_open,
     $._doctype_no_gap,
     $._doctype_name,
     $._doctype_extension,
@@ -534,7 +569,6 @@ export default grammar({
     $._cdata_open,
     $._cdata_begin,
     $._cdata_text,
-    $._cdata_end,
     $._data_reference,
     $._literal_amp,
     $._attr_reference,
@@ -556,11 +590,7 @@ export default grammar({
             issue($, "empty_end_name"),
           ),
         ),
-        choice(
-          alias($.initial_doctype, $.doctype),
-          issue($, "doctype_absent"),
-          issue($, "doctype_eof"),
-        ),
+        choice($.doctype, issue($, "doctype_absent"), issue($, "doctype_eof")),
         sectionItems($),
         field(
           "document_element",
@@ -603,7 +633,7 @@ export default grammar({
       seq(
         $._tail_text,
         choice(
-          ...dataText($),
+          $.text,
           $.character_reference,
           ...characterProblems($),
           issue($, "invalid_open"),
@@ -673,11 +703,13 @@ export default grammar({
         $._start_markup,
         choice(
           ">",
-          seq(choice("/", issue($, "slash_invalid")), ">"),
+          seq("/", ">"),
+          seq(issue($, "slash_invalid"), ">"),
           issue($, "tag_eof"),
         ),
       ),
-    self_foreign: ($) => seq($._start_markup, alias($._slash_gt, "/>")),
+    self_foreign: ($) =>
+      seq($._start_markup, alias($._foreign_solidus, "/"), ">"),
     ...Object.assign(
       {},
       ...Object.entries(attributeForms).map(([form, node]) => ({
@@ -701,7 +733,8 @@ export default grammar({
       ),
     _end_markup: ($) =>
       seq(
-        "</",
+        "<",
+        "/",
         field("name", $.tag_name),
         $._end_attributes,
         choice(">", seq(issue($, "end_solidus"), ">"), issue($, "tag_eof")),
@@ -711,7 +744,12 @@ export default grammar({
     end_tag: ($) => seq($._matched_end, $._end_markup),
     cdata_section: ($) =>
       seq(
-        alias($._cdata_open, "<![CDATA["),
+        $._cdata_open,
+        "<",
+        "!",
+        "[",
+        alias("CDATA", $.cdata_keyword),
+        "[",
         $._cdata_begin,
         optional(alias($._cdata_text, $.cdata_text)),
         repeat(
@@ -721,11 +759,12 @@ export default grammar({
             optional(alias($._cdata_text, $.cdata_text)),
           ),
         ),
-        choice(alias($._cdata_end, "]]>"), issue($, "cdata_eof")),
+        choice(seq("]", "]", ">"), issue($, "cdata_eof")),
       ),
+    _bogus_pi_open: ($) => seq("<", "?", $._bogus_pi),
     bogus_comment: ($) =>
       choice(
-        seq(alias($._bogus_pi, "<?"), issue($, "pi_first_close")),
+        seq($._bogus_pi_open, issue($, "pi_first_close")),
         seq(
           choice(
             issue($, "bogus_declaration"),
@@ -733,7 +772,7 @@ export default grammar({
             issue($, "bad_end_open"),
             issue($, "bogus_cdata"),
             seq(
-              alias($._bogus_pi, "<?"),
+              $._bogus_pi_open,
               choice(
                 issue($, "first_bad_pi"),
                 issue($, "reserved_pi"),
@@ -760,7 +799,7 @@ export default grammar({
         $.invalid_first_character_of_processing_instruction_target,
       ),
     ),
-    _pi_close_delimiter: ($) => alias(">", $.comment_end),
+    _pi_close_delimiter: () => ">",
     tag_name: ($) =>
       splitName($, "tag", alias($._tag_name_text, $.tag_name_text)),
     _space: () => /[ \t\n\f\r]+/,
@@ -771,7 +810,7 @@ export default grammar({
         choice(
           $._space,
           issue($, "loose_solidus"),
-          alias($._unfinished_solidus, $.solidus),
+          alias($._unfinished_solidus, "/"),
         ),
       ),
     attribute: ($) => attribute($, false, false),
@@ -809,16 +848,14 @@ export default grammar({
     attribute_value: ($) =>
       choice(
         ...quoted(
-          $._double_text,
-          $._single_text,
+          $.double_text,
+          $.single_text,
           (text) => valueParts($, text),
           issue($, "quote_eof"),
         ),
         seq(
           $._bare_begin,
-          repeat1(
-            choice(valueParts($, $._bare_text), issue($, "bare_invalid")),
-          ),
+          repeat1(choice(valueParts($, $.bare_text), issue($, "bare_invalid"))),
         ),
       ),
     character_reference: ($) => reference($, $._data_reference),
@@ -828,12 +865,22 @@ export default grammar({
       {},
       ...Object.entries(problems).map(([key, spec]) => problemRules(key, spec)),
     ),
-    _ampersand: ($) => seq($._literal_amp, alias("&", $.text)),
-    initial_doctype: ($) =>
-      seq(alias($._initial_doctype_open, "<!DOCTYPE"), $._doctype_contents),
-    doctype: ($) => seq(alias(/<!doctype/i, "<!DOCTYPE"), $._doctype_contents),
-    _doctype_contents: ($) =>
-      seq($._doctype_head, optional($._external_declaration), $._doctype_final),
+    _ampersand: () => /&/,
+    text: ($) => contentRun($._data_text, $._literal_amp),
+    rcdata_text: ($) => contentRun($._raw_text, $._ampersand),
+    double_text: ($) => contentRun($._double_text, $._ampersand),
+    single_text: ($) => contentRun($._single_text, $._ampersand),
+    bare_text: ($) => contentRun($._bare_text, $._ampersand),
+    doctype: ($) =>
+      seq(
+        $._doctype_open,
+        "<",
+        "!",
+        alias(/doctype/i, $.doctype_keyword),
+        $._doctype_head,
+        optional($._external_declaration),
+        $._doctype_final,
+      ),
     _doctype_head: ($) =>
       seq(
         choice($._space, issue($, "doctype_gap"), $._doctype_no_gap),
@@ -928,16 +975,19 @@ export default grammar({
       ),
     _comment_close: ($) =>
       choice(
-        alias($._comment_end, "-->"),
+        "-->",
         issue($, "comment_abrupt"),
         issue($, "comment_incorrect"),
         issue($, "comment_eof"),
       ),
     processing_instruction: ($) =>
-      choice(seq($._pi_head, $._pi_segments), seq("<?", issue($, "pi_eof"))),
+      seq(
+        "<",
+        "?",
+        choice(seq($._pi_head, $._pi_segments), issue($, "pi_eof")),
+      ),
     _pi_head: ($) =>
       seq(
-        "<?",
         field("target", alias(/[A-Za-z_][A-Za-z_0-9-]*/, $.processing_target)),
         choice(seq(optional($._space), $._pi_begin), issue($, "pi_gap")),
       ),
@@ -953,7 +1003,7 @@ export default grammar({
         ),
         choice(
           ">",
-          seq(optional(issue($, "pi_trailing_question")), "?>"),
+          seq(optional(issue($, "pi_trailing_question")), "?", ">"),
           issue($, "pi_eof"),
         ),
       ),
