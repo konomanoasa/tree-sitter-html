@@ -644,6 +644,14 @@ for (const { name, initial, edits } of [
     ],
   },
   {
+    name: "changing a column to a row merges the implied table groups and undoing it splits them",
+    initial: "<table><col><tr><td>x</table>",
+    edits: [
+      { offset: 8, deleteCount: 3, insert: "tr" },
+      { offset: 8, deleteCount: 2, insert: "col" },
+    ],
+  },
+  {
     name: "editing a whitespace reference closes and reopens its column group",
     initial: "<table><colgroup>&#32;<col></table>",
     edits: [

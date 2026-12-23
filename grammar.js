@@ -1,6 +1,4 @@
-const kinds = [
-  "head",
-  "normal",
+const specialKinds = [
   "void",
   "table",
   "group",
@@ -443,7 +441,11 @@ function splitName($, key, ...parts) {
   );
 }
 
-function contents($, kind, open) {
+function contents($, kind, written = true) {
+  const kindToken = $[`_kind_${kind}`];
+  const open = written
+    ? seq(kindToken, field("start_tag", $.start_tag))
+    : kindToken;
   if (kind === "void") return seq(open, $._empty_boundary);
   if (["raw", "script", "rcdata"].includes(kind)) {
     const nodes =
@@ -478,19 +480,7 @@ function explicit($, begin) {
 function documentSection($, name, written) {
   const kind = name === "body" ? "normal" : "head";
   const begin = written ? $[`_explicit_begin_${name}`] : $[`_imply_${name}`];
-  return seq(
-    begin,
-    contents(
-      $,
-      kind,
-      seq(
-        $[`_kind_${kind}`],
-        ...(written ? [field("start_tag", $.start_tag)] : []),
-      ),
-    ),
-    $._element_end,
-    $._restore,
-  );
+  return seq(begin, contents($, kind, written), $._element_end, $._restore);
 }
 
 export default grammar({
@@ -578,7 +568,7 @@ export default grammar({
     ...Object.keys(problems).map((key) => $[`_${key}`]),
     ...digits.map((i) => $[`_push_${i}`]),
     ...digits.map((i) => $[`_pop_${i}`]),
-    ...kinds.map((kind) => $[`_kind_${kind}`]),
+    ...["head", "normal", ...specialKinds].map((kind) => $[`_kind_${kind}`]),
   ],
   rules: {
     document: ($) =>
@@ -658,20 +648,13 @@ export default grammar({
     implied_head: ($) => documentSection($, "head", false),
     explicit_body: ($) => documentSection($, "body", true),
     implied_body: ($) => documentSection($, "body", false),
-    implied_tbody: ($) => seq($._imply_tbody, $._rows, $._restore),
-    implied_colgroup: ($) => seq($._imply_colgroup, $._columns, $._restore),
-    _rows: ($) =>
-      matched(
-        $,
-        "_rows",
-        seq(contents($, "group", $._kind_group), $._element_end),
-      ),
-    _columns: ($) =>
-      matched(
-        $,
-        "_columns",
-        seq(contents($, "colgroup", $._kind_colgroup), $._element_end),
-      ),
+    implied_tbody: ($) => seq($._imply_tbody, $._matched_group, $._restore),
+    implied_colgroup: ($) =>
+      seq($._imply_colgroup, $._matched_group, $._restore),
+    _matched_group: ($) =>
+      matched($, "_matched_group", seq($._group_contents, $._element_end)),
+    _group_contents: ($) =>
+      choice(contents($, "group", false), contents($, "colgroup", false)),
 
     ...issueRules("doctype", "invalid_syntax", ($) => $.misplaced_doctype),
     misplaced_doctype: ($) => $.doctype,
@@ -679,24 +662,15 @@ export default grammar({
     _child: ($) => explicit($, $._begin),
     _matched: ($) => matched($, "_matched", $.element),
     element: ($) =>
-      seq(
-        choice(
-          ...kinds
-            .filter((kind) => kind !== "head")
-            .map((kind) =>
-              contents(
-                $,
-                kind,
-                seq($[`_kind_${kind}`], field("start_tag", $.start_tag)),
-              ),
-            ),
-          seq(
-            $._kind_foreign,
-            field("start_tag", alias($.self_foreign, $.start_tag)),
-            $._empty_boundary,
-          ),
+      seq(choice(contents($, "normal"), $._special_contents), $._element_end),
+    _special_contents: ($) =>
+      choice(
+        ...specialKinds.map((kind) => contents($, kind)),
+        seq(
+          $._kind_foreign,
+          field("start_tag", alias($.self_foreign, $.start_tag)),
+          $._empty_boundary,
         ),
-        $._element_end,
       ),
     start_tag: ($) =>
       seq(
@@ -765,32 +739,30 @@ export default grammar({
     bogus_comment: ($) =>
       choice(
         seq($._bogus_pi_open, issue($, "pi_first_close")),
-        seq(
-          choice(
-            issue($, "bogus_declaration"),
-            issue($, "declaration_prefix"),
-            issue($, "bad_end_open"),
-            issue($, "bogus_cdata"),
-            seq(
-              $._bogus_pi_open,
-              choice(
-                issue($, "first_bad_pi"),
-                issue($, "reserved_pi"),
-                issue($, "decode_error"),
-                seq(
-                  field(
-                    "target",
-                    alias($._bogus_pi_target, $.processing_target),
-                  ),
-                  choice(issue($, "bad_pi"), issue($, "decode_error")),
-                ),
+        seq($._bogus_body, choice(">", $._bogus_eof)),
+      ),
+    _bogus_body: ($) =>
+      seq(
+        choice(
+          issue($, "bogus_declaration"),
+          issue($, "declaration_prefix"),
+          issue($, "bad_end_open"),
+          issue($, "bogus_cdata"),
+          seq(
+            $._bogus_pi_open,
+            choice(
+              issue($, "first_bad_pi"),
+              issue($, "reserved_pi"),
+              issue($, "decode_error"),
+              seq(
+                field("target", alias($._bogus_pi_target, $.processing_target)),
+                choice(issue($, "bad_pi"), issue($, "decode_error")),
               ),
             ),
           ),
-          repeat(
-            choice(alias($._bogus_text, $.comment_text), ...sourceProblems($)),
-          ),
-          choice(">", $._bogus_eof),
+        ),
+        repeat(
+          choice(alias($._bogus_text, $.comment_text), ...sourceProblems($)),
         ),
       ),
     ...issueRules("pi_first_close", "invalid_syntax", ($) =>
@@ -871,7 +843,8 @@ export default grammar({
     double_text: ($) => contentRun($._double_text, $._ampersand),
     single_text: ($) => contentRun($._single_text, $._ampersand),
     bare_text: ($) => contentRun($._bare_text, $._ampersand),
-    doctype: ($) =>
+    doctype: ($) => seq($._doctype_markup, choice(">", issue($, "tag_eof"))),
+    _doctype_markup: ($) =>
       seq(
         $._doctype_open,
         "<",
@@ -879,7 +852,8 @@ export default grammar({
         alias(/doctype/i, $.doctype_keyword),
         $._doctype_head,
         optional($._external_declaration),
-        $._doctype_final,
+        optional($._space),
+        optional(issue($, "doctype_trailing")),
       ),
     _doctype_head: ($) =>
       seq(
@@ -891,12 +865,6 @@ export default grammar({
           issue($, "doctype_name_eof"),
           issue($, "doctype_name_absent"),
         ),
-      ),
-    _doctype_final: ($) =>
-      seq(
-        optional($._space),
-        optional(issue($, "doctype_trailing")),
-        choice(">", issue($, "tag_eof")),
       ),
     _external_declaration: ($) =>
       seq(
@@ -961,11 +929,20 @@ export default grammar({
       ),
     comment: ($) =>
       seq(
+        $._comment_body,
+        choice(
+          "-->",
+          issue($, "comment_abrupt"),
+          issue($, "comment_incorrect"),
+          issue($, "comment_eof"),
+        ),
+      ),
+    _comment_body: ($) =>
+      seq(
         "<!--",
         $._comment_begin,
         optional(alias($._comment_content, $.comment_text)),
         repeat($._comment_next),
-        $._comment_close,
       ),
     _comment_next: ($) =>
       seq(
@@ -973,39 +950,24 @@ export default grammar({
         $._comment_resume,
         optional(alias($._comment_content, $.comment_text)),
       ),
-    _comment_close: ($) =>
-      choice(
-        "-->",
-        issue($, "comment_abrupt"),
-        issue($, "comment_incorrect"),
-        issue($, "comment_eof"),
-      ),
-    processing_instruction: ($) =>
-      seq(
-        "<",
-        "?",
-        choice(seq($._pi_head, $._pi_segments), issue($, "pi_eof")),
-      ),
-    _pi_head: ($) =>
-      seq(
+    processing_instruction: ($) => {
+      const end = choice(
+        ">",
+        seq(optional(issue($, "pi_trailing_question")), "?", ">"),
+        issue($, "pi_eof"),
+      );
+      return seq("<", "?", choice(seq($._pi_body, end), issue($, "pi_eof")));
+    },
+    _pi_body: ($) => {
+      const data = optional(
+        field("data", alias($._pi_data, $.processing_data)),
+      );
+      return seq(
         field("target", alias(/[A-Za-z_][A-Za-z_0-9-]*/, $.processing_target)),
         choice(seq(optional($._space), $._pi_begin), issue($, "pi_gap")),
-      ),
-    _pi_segments: ($) =>
-      seq(
-        optional(field("data", alias($._pi_data, $.processing_data))),
-        repeat(
-          seq(
-            choice(...sourceProblems($)),
-            $._pi_begin,
-            optional(field("data", alias($._pi_data, $.processing_data))),
-          ),
-        ),
-        choice(
-          ">",
-          seq(optional(issue($, "pi_trailing_question")), "?", ">"),
-          issue($, "pi_eof"),
-        ),
-      ),
+        data,
+        repeat(seq(choice(...sourceProblems($)), $._pi_begin, data)),
+      );
+    },
   },
 });

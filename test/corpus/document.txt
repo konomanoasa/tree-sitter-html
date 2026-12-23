@@ -158,6 +158,37 @@ An omitted table body owns its rows
           name: (tag_name))))))
 
 ==================
+Implied column and row groups own their explicit end tags
+==================
+<!doctype html><table><col></colgroup><tr></tbody></table>
+---
+
+(document
+  (doctype
+    (doctype_keyword)
+    name: (doctype_name))
+  document_element: (implied_html
+    head: (implied_head)
+    body: (implied_body
+      (element
+        start_tag: (start_tag
+          name: (tag_name))
+        (implied_colgroup
+          (element
+            start_tag: (start_tag
+              name: (tag_name)))
+          end_tag: (end_tag
+            name: (tag_name)))
+        (implied_tbody
+          (element
+            start_tag: (start_tag
+              name: (tag_name)))
+          end_tag: (end_tag
+            name: (tag_name)))
+        end_tag: (end_tag
+          name: (tag_name))))))
+
+==================
 A document without a DOCTYPE retains its first body text
 ==================
 hello
