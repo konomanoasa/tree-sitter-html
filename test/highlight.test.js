@@ -163,6 +163,10 @@ test("comment delimiters and recovered markers are captured once per delimiter",
     { source: "<!--->", expected: ["<!--", "->"] },
     { source: "</!b><?>", expected: ["<", "/", "!b", ">", "<", "?", ">"] },
     { source: "<!doc>", expected: ["<", "!", "doc", ">"] },
+    {
+      source: "</\uD800b><!\uD800>",
+      expected: ["<", "/", "b", ">", "<", "!", ">"],
+    },
     { source: "<![CDATA[a]]>", expected: ["<", "!", "[CDATA[a]]", ">"] },
   ]) {
     assert.deepEqual(

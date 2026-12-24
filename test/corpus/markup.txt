@@ -293,6 +293,60 @@ A nonconforming system identifier retains its quoted source
     body: (implied_body)))
 
 ==================
+Extra DOCTYPE text ends with its last character before the closing delimiter
+:cst
+==================
+<!doctype html foo bar ><!doctype html SYSTEM x y ><!doctype html SYSTEM "about:legacy-compat" z >
+---
+
+0:0  - 0:98   document
+0:0  - 0:24     doctype
+0:0  - 0:1        "<"
+0:1  - 0:2        "!"
+0:2  - 0:9        doctype_keyword `doctype`
+0:10 - 0:14       name: doctype_name `html`
+0:15 - 0:22       issue: syntax_issue
+0:15 - 0:22         invalid_syntax
+0:15 - 0:22           invalid_sequence_after_doctype_name
+0:15 - 0:22             doctype_text `foo bar`
+0:23 - 0:24       ">"
+0:24 - 0:51     issue: syntax_issue
+0:24 - 0:51       invalid_syntax
+0:24 - 0:51         misplaced_doctype
+0:24 - 0:51           doctype
+0:24 - 0:25             "<"
+0:25 - 0:26             "!"
+0:26 - 0:33             doctype_keyword `doctype`
+0:34 - 0:38             name: doctype_name `html`
+0:39 - 0:45             doctype_keyword `SYSTEM`
+0:46 - 0:49             issue: syntax_issue
+0:46 - 0:49               invalid_syntax
+0:46 - 0:49                 unquoted_doctype_identifier
+0:46 - 0:49                   doctype_text `x y`
+0:50 - 0:51             ">"
+0:51 - 0:98     issue: syntax_issue
+0:51 - 0:98       invalid_syntax
+0:51 - 0:98         misplaced_doctype
+0:51 - 0:98           doctype
+0:51 - 0:52             "<"
+0:52 - 0:53             "!"
+0:53 - 0:60             doctype_keyword `doctype`
+0:61 - 0:65             name: doctype_name `html`
+0:66 - 0:72             doctype_keyword `SYSTEM`
+0:73 - 0:94             system_identifier: doctype_identifier
+0:73 - 0:74               "\""
+0:74 - 0:93               doctype_identifier_text `about:legacy-compat`
+0:93 - 0:94               "\""
+0:95 - 0:96             issue: syntax_issue
+0:95 - 0:96               invalid_syntax
+0:95 - 0:96                 unexpected_doctype_content
+0:95 - 0:96                   doctype_text `z`
+0:97 - 0:98             ">"
+0:98 - 0:98     document_element: implied_html
+0:98 - 0:98       head: implied_head
+0:98 - 0:98       body: implied_body
+
+==================
 EOF immediately after a processing instruction opener has one repairable issue
 ==================
 <?

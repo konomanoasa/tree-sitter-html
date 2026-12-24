@@ -176,6 +176,88 @@ test("processing instruction issues cover the offending UTF-8 character or the E
   assert.match(newline, /^1:0 +- 1:1 +comment_text `x`/m);
 });
 
+test("undecodable input is the only issue where it settles the surrounding syntax", () => {
+  const parser = createParser();
+  for (const [source, owner] of [
+    ["<!doctype html><\uD800", "document"],
+    ["<!doctype html><p>x<\uD800b></p>", "element"],
+    ["<!doctype html></\uD800p>", "bogus_comment"],
+    ["<!doctype html><!\uD800-->", "bogus_comment"],
+    ["<!doctype html><!-\uD800-->", "bogus_comment"],
+    ["<!doc\uD800ype html><!doctype html>", "bogus_comment"],
+    ["<!doctype html><svg><![CDA\uD800A[x]]></svg>", "bogus_comment"],
+    ["<!doctype html>&#\uD80065;", "character_reference"],
+    ["<!doctype html>&#1\uD800;", "character_reference"],
+    ["<!doctype html>&amp\uD800", "character_reference"],
+    ["<!doctype html>&noti\uD800;", "character_reference"],
+    ["<!doctype html><br a='b'\uD800c>", "attribute_name"],
+    ["<!doctype html><br a='b'\uD800 c>", "start_tag"],
+    ["<!doctype html><br a \uD800>", "start_tag"],
+    ["<!doctype html><br \uD800 =a>", "attribute_name"],
+    ["<!doctype html><br a\uD800 a\uD800>", "attribute_name"],
+    ["<!doctype html><br/\uD800>", "start_tag"],
+    ["<!doctype html><p></p \uD800>", "end_tag"],
+    ["<!doctype html><?x?\uD800>", "processing_instruction"],
+    ["<!doctype\uD800html>", "doctype_name"],
+    ["<!doctype \uD800 html>", "doctype"],
+    ["<!doctype \uD800>", "doctype"],
+    ["<!doctype ht\uD800l>", "doctype_name"],
+    ["<!doctype html \uD800 >", "doctype"],
+    ["<!doctype html SY\uD800TEM 'about:legacy-compat'>", "doctype_text"],
+    ["<!doctype html SYSTEM\uD800'about:legacy-compat'\uD800>", "doctype"],
+    ["<!doctype html SYSTEM \uD800 >", "doctype"],
+    ["<!doctype html SYSTEM 'about:\uD800compat'>", "doctype_identifier"],
+  ]) {
+    const root = parser.parse(source).rootNode;
+    assert.ok(!root.hasError, source);
+    const issues = root.descendantsOfType("syntax_issue");
+    assert.deepEqual(
+      issues.map((issue) => [
+        issue.firstNamedChild?.firstNamedChild?.type,
+        issue.startIndex,
+        issue.endIndex,
+        issue.parent?.type,
+      ]),
+      Array.from(source.matchAll(/\uD800/g), ({ index }) => [
+        "invalid_encoding",
+        index,
+        index + 1,
+        owner,
+      ]),
+      source,
+    );
+  }
+});
+
+test("decoded characters before undecodable input still settle an issue of their own", () => {
+  const parser = createParser();
+  for (const [source, reason, spelling] of [
+    ["<!a\uD800>", "incorrectly_opened_comment", "<!"],
+    ["<!doctype html><![\uD800>", "incorrectly_opened_comment", "<!"],
+    ["&#x110000\uD800", "character_reference_outside_unicode_range", "110000"],
+    ["&ampx\uD800", "missing_reference_semicolon", ""],
+    ["<!doctype x\uD800>", "invalid_doctype_name", "x\uD800"],
+    [
+      "<!doctype html x \uD800 y \uD800>",
+      "invalid_sequence_after_doctype_name",
+      "x \uD800 y",
+    ],
+    [
+      "<!doctype html SYSTEM 'x\uD800'>",
+      "nonconforming_doctype_system_identifier",
+      "'x\uD800'",
+    ],
+  ]) {
+    const root = parser.parse(source).rootNode;
+    assert.ok(!root.hasError, source);
+    assert.deepEqual(
+      root.descendantsOfType(reason).map((node) => node.text),
+      [spelling],
+      source,
+    );
+  }
+});
+
 test("malformed UTF-8 preserves document sections", (t) => {
   const parse = createUtf8Parser(t);
   const doctype = "<!doctype html>";
@@ -193,7 +275,6 @@ test("malformed UTF-8 preserves document sections", (t) => {
     [doctype, "<html></html>", "unexpected_start_tag"],
     [`${doctype}<html>`, "<head></head>", "unexpected_start_tag"],
     [`${doctype}<head>`, "</head>", "unexpected_end_tag"],
-
     [
       `${doctype}<table><colgroup>`,
       "</colgroup></table>",
@@ -421,24 +502,50 @@ test("literal ampersands remain inside a single text leaf in content, RCDATA, at
   }
 });
 
-test("text that begins with a literal ampersand after an included range gap starts at the ampersand", () => {
-  const source = "<!doctype html><p>{{ x }}&y</p>";
-  const includedRanges = [
-    [0, 18],
-    [25, source.length],
-  ].map(([start, end]) => ({
-    startIndex: start,
-    endIndex: end,
-    startPosition: { row: 0, column: start },
-    endPosition: { row: 0, column: end },
-  }));
-  const root = createParser().parse(source, null, { includedRanges }).rootNode;
-  assert.deepEqual(
-    root
-      .descendantsOfType("text")
-      .map((n) => [n.startIndex, n.endIndex, n.text]),
-    [[25, 27, "&y"]],
-  );
+test("text and problems after an included range gap start at their first character", () => {
+  const gap = "{{ x }}";
+  for (const [before, after, type, expected] of [
+    ["<!doctype html><p>", "&y</p>", "text", "&y"],
+    ["<p>", "<1", "invalid_first_character_of_tag_name", "<"],
+    ["<p>", "<", "eof_before_tag_name", "<"],
+    ["<!doctype ", "x>", "invalid_doctype_name", "x"],
+    ["<!doctype ", "x\u0001>", "invalid_doctype_name", "x\u0001"],
+    ["<!doctype html ", "x y >", "invalid_sequence_after_doctype_name", "x y"],
+    ["<!doctype html PUBLIC ", "x>", "unquoted_doctype_identifier", "x"],
+    [
+      "<!doctype html SYSTEM 'about:legacy-compat' ",
+      "x>",
+      "unexpected_doctype_content",
+      "x",
+    ],
+    [
+      "<?",
+      "1>",
+      "invalid_first_character_of_processing_instruction_target",
+      "1",
+    ],
+    ["<?x", "\u0001>", "invalid_processing_instruction_target", "\u0001"],
+  ]) {
+    const source = before + gap + after;
+    const includedRanges = [
+      [0, before.length],
+      [before.length + gap.length, source.length],
+    ].map(([start, end]) => ({
+      startIndex: start,
+      endIndex: end,
+      startPosition: { row: 0, column: start },
+      endPosition: { row: 0, column: end },
+    }));
+    const root = createParser().parse(source, null, {
+      includedRanges,
+    }).rootNode;
+    const [node] = root.descendantsOfType(type);
+    assert.deepEqual(
+      [node, ...node.children].map((n) => n.text),
+      Array(1 + node.childCount).fill(expected),
+      source,
+    );
+  }
 });
 
 test("an ampersand splits text only when it introduces a reference", () => {

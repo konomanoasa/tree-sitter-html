@@ -267,7 +267,6 @@ test("terminal tag names retain repairable issues until their name is delimited"
   const longName = `x-${"a".repeat(128)}猫`;
   for (const [before, tag, reason, repair] of [
     ["<div><b>x", "</di", "unexpected_end_tag", "v>"],
-
     ["<h1><b>x", "</H", "unexpected_end_tag", "1>"],
     ["<h1>x", "</H2", "unexpected_end_tag", ""],
     ["<div><b>x", "</div", "missing_end_tag", "-other></b></div>"],
@@ -347,7 +346,6 @@ test("terminal tag names retain repairable issues until their name is delimited"
         if (reason === "missing_end_tag" || reason === "missing_row_start_tag")
           issueEnd = start;
         if (reason === "content_after_body") issueEnd = start + 1;
-        if (before.endsWith("<") || before.endsWith("</")) issueEnd = end;
         assert.equal(issue.endIndex, issueEnd, source);
       }
     }

@@ -55,6 +55,8 @@
 (bogus_comment
   [
     "<"
+    "/"
+    "!"
     "?"
     ">"
   ] @comment)

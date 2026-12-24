@@ -293,9 +293,9 @@ The second DOCTYPE remains at its written position
         (text)))))
 
 ==================
-Metadata after a written head end stays before the implied body
+A style after a written head end stays before the implied body
 ==================
-<!doctype html><head></head><title>T</title><p>x
+<!doctype html><head></head><style>T</style><p>x
 ---
 
 (document
@@ -315,6 +315,34 @@ Metadata after a written head end stays before the implied body
       end_tag: (end_tag
         name: (tag_name)))
     body: (implied_body
+      (element
+        start_tag: (start_tag
+          name: (tag_name))
+        (text)))))
+
+==================
+A title after a written head end starts the implied body
+==================
+<!doctype html><head></head><title>T</title><p>x
+---
+
+(document
+  (doctype
+    (doctype_keyword)
+    name: (doctype_name))
+  document_element: (implied_html
+    head: (element
+      start_tag: (start_tag
+        name: (tag_name))
+      end_tag: (end_tag
+        name: (tag_name)))
+    body: (implied_body
+      (element
+        start_tag: (start_tag
+          name: (tag_name))
+        (text)
+        end_tag: (end_tag
+          name: (tag_name)))
       (element
         start_tag: (start_tag
           name: (tag_name))

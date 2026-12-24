@@ -52,6 +52,10 @@ static int32_t take_char(TSLexer *lexer) {
 static void advance(TSLexer *lexer) {
   take_char(lexer);
 }
+static bool undecoded(TSLexer *lexer) {
+  int32_t c = lexer->lookahead;
+  return decode_error(lead_surrogate(c) ? take_char(lexer) : c);
+}
 static int32_t take_lead(TSLexer *lexer) {
   lexer->mark_end(lexer);
   return take_char(lexer);
@@ -141,6 +145,7 @@ static void *grow(void *p, size_t *capacity, size_t width) {
 typedef struct {
   uint8_t *bytes;
   size_t size, capacity;
+  bool decoded, failed;
 } Label;
 
 static bool read_label(Label *label, TSLexer *lexer, bool attribute) {
@@ -150,7 +155,10 @@ static bool read_label(Label *label, TSLexer *lexer, bool attribute) {
       if (!p) return false;
       label->bytes = p;
     }
-    uint32_t c = (uint32_t)fold(normalized(take_char(lexer)));
+    int32_t taken = take_char(lexer);
+    if (decode_error(taken)) label->failed = true;
+    else label->decoded = true;
+    uint32_t c = (uint32_t)fold(normalized(taken));
     if (c < 128) label->bytes[label->size++] = (uint8_t)c;
     else
       for (unsigned shift = 0; shift < 21; shift += 7)
@@ -215,18 +223,21 @@ static ReferenceNumber reference_number(TSLexer *lexer) {
   }
   return number;
 }
+static bool extendable(ReferenceNumber number) {
+  return number.value <= 0x10ffff / number.radix;
+}
 static unsigned number_kind(ReferenceNumber number, bool eof) {
   if (!number.length) return eof ? DIGITS_EOF : DIGITS_ABSENT;
   uint32_t value = number.value;
-  bool extendable = eof && value <= 0x10ffff / number.radix;
-  if (!value) return extendable ? REF_NULL_PREFIX : REF_NULL;
+  bool prefix = eof && extendable(number);
+  if (!value) return prefix ? REF_NULL_PREFIX : REF_NULL;
   if (value > 0x10ffff) return REF_LARGE;
   int32_t c = (int32_t)value;
-  if (surrogate(c)) return extendable ? REF_SURROGATE_PREFIX : REF_SURROGATE;
+  if (surrogate(c)) return prefix ? REF_SURROGATE_PREFIX : REF_SURROGATE;
   if (noncharacter(c))
-    return extendable ? REF_NONCHARACTER_PREFIX : REF_NONCHARACTER;
+    return prefix ? REF_NONCHARACTER_PREFIX : REF_NONCHARACTER;
   if (control(c) && c != '\t' && c != '\n' && c != '\f')
-    return extendable ? REF_CONTROL_PREFIX : REF_CONTROL;
+    return prefix ? REF_CONTROL_PREFIX : REF_CONTROL;
   return REF_DIGITS;
 }
 
@@ -239,8 +250,8 @@ static bool can_complete_space(ReferenceNumber number) {
 
 typedef struct {
   unsigned kind;
-  uint32_t length;
-  bool whitespace, space_prefix, semicolon_eof;
+  uint32_t length, read;
+  bool whitespace, space_prefix, extendable;
 } Reference;
 
 static Reference numeric_reference(TSLexer *lexer) {
@@ -250,8 +261,10 @@ static Reference numeric_reference(TSLexer *lexer) {
     Reference
   ){.kind = number_kind(number, eof),
     .length = number.length,
+    .read = number.length,
     .whitespace = space((int32_t)number.value),
-    .space_prefix = eof && can_complete_space(number)};
+    .space_prefix = eof && can_complete_space(number),
+    .extendable = extendable(number)};
 }
 
 static Reference named_reference(TSLexer *lexer, bool attribute) {
@@ -280,7 +293,8 @@ static Reference named_reference(TSLexer *lexer, bool attribute) {
     if (r.length && lexer->lookahead == ';') r.kind = REF_UNKNOWN;
   } else if (!attribute || (legacy == r.length && lexer->lookahead != '=')) {
     r.kind = REF_NAME;
-    r.semicolon_eof = eof && has_entity(name, false);
+    r.extendable = has_entity(name, false);
+    r.read = r.length;
     r.length = legacy;
   }
   return r;
@@ -373,10 +387,10 @@ static bool scan_pi(Scanner *s, TSLexer *lexer, bool after_target) {
   uint32_t n = 0, questions = 0;
   while (!tag_close(lexer)) {
     int32_t c = take_char(lexer);
+    if (after_target && n == 1 && !decode_error(c)) begin = PI_GAP;
     if (c && char_problem(c)) return segment(s, lexer, begin, PI_DATA, n, 0, 0);
     questions = c == '?' ? questions + 1 : 0;
     n++;
-    if (after_target && n == 1 && !tag_close(lexer)) begin = PI_GAP;
   }
   if (lexer->lookahead == '>' && questions) {
     n--;
@@ -444,20 +458,15 @@ static bool custom_name(const TagName *name) {
     if (spelled(name, reserved[i])) return false;
   return true;
 }
-static unsigned
-take_prefix(TSLexer *lexer, const char *expected, bool insensitive) {
-  unsigned n = 0;
+static bool take(TSLexer *lexer, const char *expected, bool insensitive) {
   while (
-    expected[n] &&
-    (insensitive ? fold(lexer->lookahead) : lexer->lookahead) == expected[n]
+    *expected &&
+    (insensitive ? fold(lexer->lookahead) : lexer->lookahead) == *expected
   ) {
     advance(lexer);
-    n++;
+    expected++;
   }
-  return n;
-}
-static bool take(TSLexer *lexer, const char *expected, bool insensitive) {
-  return take_prefix(lexer, expected, insensitive) == strlen(expected);
+  return !*expected;
 }
 
 static int32_t attribute_character(TSLexer *lexer) {
@@ -499,19 +508,16 @@ typedef struct {
   Label label;
   Name *names;
   size_t count, capacity;
+  uint32_t total;
 } Attributes;
 
-static bool read_name(Attributes *a, TSLexer *lexer) {
-  size_t offset = a->label.size;
-  if (!read_label(&a->label, lexer, true)) return false;
+static bool save_attribute(Attributes *a, size_t offset) {
   if (a->count == a->capacity) {
     void *p = grow(a->names, &a->capacity, sizeof(*a->names));
     if (!p) return false;
     a->names = p;
   }
-  a->names[a->count] =
-    (Name){offset, a->label.size - offset, (uint32_t)a->count, NULL};
-  a->count++;
+  a->names[a->count++] = (Name){offset, a->label.size - offset, a->total, NULL};
   return true;
 }
 
@@ -527,10 +533,15 @@ static bool next_attribute(TSLexer *lexer, bool *self_closing) {
 
 static bool collect_attributes(Attributes *a, TSLexer *lexer, uint32_t limit) {
   bool self_closing;
-  while (a->count < limit && next_attribute(lexer, &self_closing)) {
-    if (!read_name(a, lexer)) return false;
+  while (a->total < limit && next_attribute(lexer, &self_closing)) {
+    size_t offset = a->label.size;
+    a->label.decoded = a->label.failed = false;
+    if (!read_label(&a->label, lexer, true)) return false;
+    if (!a->label.failed && !save_attribute(a, offset)) return false;
     spaces(lexer);
-    if (lexer->lookahead == '=') read_value(lexer);
+    bool assigned = lexer->lookahead == '=';
+    if (assigned) read_value(lexer);
+    a->total += assigned || a->label.decoded;
   }
   return true;
 }
@@ -569,7 +580,7 @@ static bool plan_duplicates(Scanner *s, TSLexer *lexer, bool first) {
   }
   ts_free(a.names);
   ts_free(a.label.bytes);
-  return ok && (first || a.count);
+  return ok && (first || a.total);
 }
 
 typedef struct {
@@ -894,23 +905,27 @@ static bool problem_run(TSLexer *lexer, unsigned problem) {
   }
 }
 
-static bool
-scan_name(Scanner *s, TSLexer *lexer, unsigned token, bool duplicate) {
-  bool tag = token != ATTR_FULL_NAME;
+static bool scan_name(Scanner *s, TSLexer *lexer, const bool *valid) {
+  bool tag = valid[TAG_FULL_NAME], adjacent = valid[ATTR_GAP];
   uint32_t n = 0;
-  bool invalid = false;
+  bool invalid = false, decoded = false;
   do {
     int32_t c = take_char(lexer);
+    decoded |= !decode_error(c);
+    if (adjacent && decoded && !n) return emit(lexer, ATTR_GAP);
     invalid |= char_problem(c) || (!tag && (bad_attr(c) || c == '='));
     n++;
   } while (!name_end(lexer) && (tag || lexer->lookahead != '='));
-  if (duplicate && lexer->eof(lexer)) return emit(lexer, DUPLICATE_PREFIX);
-  if (invalid) {
-    s->splitting = true;
-    s->next = (Span){tag ? TAG_NAME_END : ATTR_NAME_END, n};
-    return emit(lexer, tag ? TAG_PARTS : ATTR_PARTS);
-  }
-  return emit_here(lexer, token);
+  if (valid[DUPLICATE_PREFIX] && lexer->eof(lexer))
+    return emit(lexer, DUPLICATE_PREFIX);
+  if (!invalid) return emit_here(lexer, tag ? TAG_FULL_NAME : ATTR_FULL_NAME);
+  if (!decoded) spaces(lexer);
+  bool bare = !decoded && lexer->lookahead != '=';
+  if (bare) s->next = (Span){DECODE_ERROR, n};
+  if (bare || adjacent) return emit(lexer, UNDECODED_BEGIN);
+  s->splitting = true;
+  s->next = (Span){tag ? TAG_NAME_END : ATTR_NAME_END, n};
+  return emit(lexer, tag ? TAG_PARTS : ATTR_PARTS);
 }
 
 static unsigned name_part(int32_t c, unsigned end) {
@@ -923,10 +938,6 @@ static unsigned name_part(int32_t c, unsigned end) {
 }
 static bool next_part(Scanner *s, TSLexer *lexer) {
   unsigned end = s->next.token;
-  if (end == FRAGMENT_BEGIN) {
-    s->next.token = FRAGMENT_END;
-    return emit(lexer, end);
-  }
   if (!s->next.length) {
     s->splitting = false;
     s->next = (Span){0};
@@ -949,51 +960,73 @@ static bool emit_lexeme(
   uint32_t length,
   bool parts
 ) {
-  if (parts) {
-    s->splitting = true;
-    s->next = (Span){FRAGMENT_BEGIN, length};
-    return emit(lexer, token);
-  }
-  return emit_here(lexer, token);
+  s->splitting = parts;
+  s->next = (Span){parts ? FRAGMENT_END : FRAGMENT_WHOLE, length};
+  return emit(lexer, token);
 }
 
-static bool faulty_lexeme(
+static bool scan_doctype_text(
   Scanner *s,
   TSLexer *lexer,
-  unsigned token,
-  uint32_t length,
-  bool name
+  int32_t c,
+  const char *expected,
+  unsigned token
 ) {
-  bool parts = false;
-  while (name ? !word_end(lexer) : !tag_close(lexer)) {
-    parts |= char_problem(take_char(lexer)) != 0;
-    length++;
+  bool name = token == INVALID_DOCTYPE;
+  uint32_t length = 0, matched = 0, size = 0;
+  bool readable = false, problem = false, parts = false;
+  for (;; c = take_char(lexer)) {
+    bool failed = decode_error(c);
+    if (matched == length++) {
+      if (expected[matched] && fold(c) == expected[matched]) matched++;
+      else if (failed) token = UNDECIDED_DOCTYPE;
+    }
+    if (matched == length && !name && !expected[matched])
+      return emit_here(
+        lexer,
+        *expected == 'p' ? PUBLIC_KEYWORD : SYSTEM_KEYWORD
+      );
+    readable |= !failed;
+    problem |= char_problem(c) != 0;
+    if (name || (!failed && !space(c))) {
+      size = length;
+      parts = problem;
+    }
+    if (name ? word_end(lexer) : tag_close(lexer)) break;
   }
-  return emit_lexeme(s, lexer, token, length, parts);
+  if (!readable) return emit_here(lexer, DECODE_ERROR);
+  if (matched == length) {
+    if (!expected[matched]) return emit_here(lexer, DOCTYPE_NAME);
+    if (lexer->eof(lexer))
+      return emit_here(
+        lexer,
+        name ? DOCTYPE_NAME_PREFIX : DOCTYPE_KEYWORD_PREFIX
+      );
+  }
+  return emit_lexeme(s, lexer, token, size, parts);
 }
 
-static bool scan_doctype_word(Scanner *s, TSLexer *lexer, bool name) {
-  unsigned token = name             ? DOCTYPE_NAME
-    : fold(lexer->lookahead) == 'p' ? PUBLIC_KEYWORD
-                                    : SYSTEM_KEYWORD;
-  const char *expected = name ? "html"
-    : token == PUBLIC_KEYWORD ? "public"
-                              : "system";
-  unsigned length = take_prefix(lexer, expected, true);
-  if (!expected[length] && (!name || word_end(lexer)))
-    return emit_here(lexer, token);
-  if (lexer->eof(lexer))
-    return emit_here(
-      lexer,
-      name ? DOCTYPE_NAME_PREFIX : DOCTYPE_KEYWORD_PREFIX
-    );
-  return faulty_lexeme(
-    s,
-    lexer,
-    name ? INVALID_DOCTYPE : DOCTYPE_JUNK,
-    length,
-    name
-  );
+static bool
+scan_doctype(Scanner *s, TSLexer *lexer, const bool *valid, int32_t c) {
+  bool failed = decode_error(c);
+  if (valid[DOCTYPE_GAP] && !failed) return emit(lexer, DOCTYPE_GAP);
+  if (valid[ID_GAP] && is_quote(c)) return emit(lexer, ID_GAP);
+  if (valid[DOCTYPE_NAME])
+    return scan_doctype_text(s, lexer, c, "html", INVALID_DOCTYPE);
+  if (failed) return problem_run(lexer, DECODE_ERROR);
+  if (valid[DOCTYPE_JUNK]) {
+    const char *expected = fold(c) == 'p' ? "public" : "system";
+    return scan_doctype_text(s, lexer, c, expected, DOCTYPE_JUNK);
+  }
+  if (valid[DOCTYPE_TRAILING])
+    return scan_doctype_text(s, lexer, c, "", DOCTYPE_TRAILING);
+  if (!is_quote(c)) return scan_doctype_text(s, lexer, c, "", DOCTYPE_UNQUOTED);
+  if (!valid[SYSTEM_VALUE]) return false;
+  bool compatible = take(lexer, "about:legacy-compat", false);
+  if (compatible && (tag_close(lexer) || lexer->lookahead == c))
+    return emit(lexer, SYSTEM_VALUE);
+  if (lexer->eof(lexer)) return emit(lexer, BAD_SYSTEM_PREFIX);
+  return undecoded(lexer) && emit(lexer, SYSTEM_VALUE);
 }
 
 static bool declaration_open(TSLexer *lexer, const bool *valid) {
@@ -1010,10 +1043,9 @@ static bool declaration_open(TSLexer *lexer, const bool *valid) {
       return emit(lexer, foreign ? CDATA_OPEN : BOGUS_CDATA);
     }
   }
-  return emit(
-    lexer,
-    completable && lexer->eof(lexer) ? DECLARATION_PREFIX : BOGUS_DECLARATION
-  );
+  if (!completable) return emit(lexer, BOGUS_DECLARATION);
+  if (lexer->eof(lexer)) return emit(lexer, DECLARATION_PREFIX);
+  return !undecoded(lexer) && emit(lexer, BOGUS_DECLARATION);
 }
 
 static bool bogus_pi_target(Scanner *s, TSLexer *lexer) {
@@ -1370,7 +1402,7 @@ static bool collect_ends(Scanner *s, TSLexer *lexer, Lookahead *a) {
     if (end) advance(lexer);
     if (!alpha(lexer->lookahead)) {
       if (end) skip_through_close(lexer);
-      else if (columns) drop_opening(a, 0);
+      else if (columns && !undecoded(lexer)) drop_opening(a, 0);
       continue;
     }
     TagName name = {0};
@@ -1554,7 +1586,7 @@ static bool section_start_tag(
     (tag == TAG_html && !valid[IMPLY_HTML]) || (tag == TAG_head && after_head)
   )
     return unexpected(s, lexer, false, name->unfinished);
-  if (after_head && metadata(tag))
+  if (after_head && metadata(tag) && tag != TAG_base && tag != TAG_title)
     return begin_element(s, lexer, name, LATE_METADATA);
   unsigned next = next_section(valid);
   if (tag != sections[next]) return imply_section(s, lexer, valid, false);
@@ -1710,9 +1742,14 @@ static bool scan_reference(Scanner *s, TSLexer *lexer, const bool *valid) {
   unsigned begin = attribute ? ATTR_REFERENCE
     : valid[SPACE_REFERENCE] ? SPACE_REFERENCE
                              : DATA_REFERENCE;
+  bool eof = lexer->eof(lexer), failed = undecoded(lexer);
   if (!r.length) {
-    s->next = (Span){.token = r.kind};
+    if (!failed) s->next = (Span){.token = r.kind};
     return emit(lexer, begin);
+  }
+  if (failed && r.extendable) {
+    r.length = r.read;
+    if (r.kind != REF_NAME) r.kind = REF_DIGITS;
   }
   return segment(
     s,
@@ -1720,7 +1757,7 @@ static bool scan_reference(Scanner *s, TSLexer *lexer, const bool *valid) {
     begin,
     r.kind,
     r.length,
-    r.semicolon_eof ? SEMICOLON_EOF : 0,
+    eof && r.extendable ? SEMICOLON_EOF : 0,
     0
   );
 }
@@ -1745,11 +1782,12 @@ static bool scan_structure(Scanner *s, TSLexer *lexer, const bool *valid) {
     return ok;
   }
   bool eof = lexer->eof(lexer);
-  if (end && !eof)
-    return emit(lexer, lexer->lookahead == '>' ? EMPTY_END_NAME : BAD_END_OPEN);
+  if (end && lexer->lookahead == '>') return emit(lexer, EMPTY_END_NAME);
+  if (undecoded(lexer)) return !end && emit(lexer, UNDECODED_BEGIN);
+  if (end && !eof) return emit(lexer, BAD_END_OPEN);
   if (text_boundary(s, lexer, valid, eof)) return true;
   if (end) return emit(lexer, UNFINISHED_END_OPEN);
-  return emit_here(lexer, eof ? UNFINISHED_OPEN : INVALID_OPEN);
+  return emit(lexer, eof ? UNFINISHED_OPEN : INVALID_OPEN);
 }
 
 void *tree_sitter_html_external_scanner_create(void) {
@@ -1788,13 +1826,14 @@ void tree_sitter_html_external_scanner_deserialize(
 
 static bool next_span(Scanner *s, TSLexer *lexer) {
   Span span = s->next;
-  bool target = span.token == FIRST_BAD_PI || span.token == BAD_PI;
-  bool parts = false;
+  bool problem = false;
   for (uint32_t i = 0; i < span.length; i++)
-    parts |= char_problem(take_char(lexer)) && target;
+    problem |= char_problem(take_char(lexer)) != 0;
   s->next = s->following;
   s->following = (Span){0};
-  return emit_lexeme(s, lexer, span.token, span.length, parts);
+  if (span.token == FIRST_BAD_PI || span.token == BAD_PI)
+    return emit_lexeme(s, lexer, span.token, span.length, problem);
+  return emit_here(lexer, span.token);
 }
 
 static bool next_plan(Scanner *s, TSLexer *lexer) {
@@ -1810,7 +1849,8 @@ static bool scan_solidus(Scanner *s, TSLexer *lexer, const bool *valid) {
   advance(lexer);
   lexer->mark_end(lexer);
   if (lexer->eof(lexer)) return emit(lexer, UNFINISHED_SOLIDUS);
-  if (lexer->lookahead != '>') return emit(lexer, LOOSE_SOLIDUS);
+  if (lexer->lookahead != '>')
+    return emit(lexer, undecoded(lexer) ? UNFINISHED_SOLIDUS : LOOSE_SOLIDUS);
   if (valid[FOREIGN_SOLIDUS]) return emit(lexer, FOREIGN_SOLIDUS);
   if (valid[END_SOLIDUS]) return emit(lexer, END_SOLIDUS);
   return kind_for(s->current) != KIND_VOID && emit(lexer, SLASH_INVALID);
@@ -1840,20 +1880,16 @@ static bool scan_token(Scanner *s, TSLexer *lexer, const bool *valid) {
   if (valid[ATTRIBUTES_BEGIN])
     return plan_duplicates(s, lexer, true) && emit(lexer, ATTRIBUTES_BEGIN);
   if (s->remaining) return next_plan(s, lexer);
-  if (valid[TAG_FULL_NAME]) return scan_name(s, lexer, TAG_FULL_NAME, false);
-  if (valid[ATTR_FULL_NAME] && !name_end(lexer))
-    return scan_name(s, lexer, ATTR_FULL_NAME, valid[DUPLICATE_PREFIX]);
   if (
-    valid[ATTR_GAP] &&
-    !valid[BARE_TEXT] &&
-    !valid[HAS_ASSIGNMENT] &&
-    !name_end(lexer)
+    valid[TAG_FULL_NAME] ||
+    ((valid[ATTR_FULL_NAME] || valid[ATTR_GAP]) &&
+      !valid[BARE_TEXT] &&
+      !valid[HAS_ASSIGNMENT] &&
+      !name_end(lexer))
   )
-    return emit(lexer, ATTR_GAP);
+    return scan_name(s, lexer, valid);
   if (valid[BARE_BEGIN] && !word_end(lexer) && !is_quote(lexer->lookahead))
     return emit(lexer, BARE_BEGIN);
-  if (valid[DOCTYPE_NO_GAP] && !space(lexer->lookahead))
-    return emit(lexer, tag_close(lexer) ? DOCTYPE_NO_GAP : DOCTYPE_GAP);
   if (tag_close(lexer)) {
     const unsigned missing[][2] = {
       {DOCTYPE_NAME_ABSENT, DOCTYPE_NAME_EOF},
@@ -1864,42 +1900,6 @@ static bool scan_token(Scanner *s, TSLexer *lexer, const bool *valid) {
     for (size_t i = 0; i < sizeof(missing) / sizeof(*missing); i++)
       if (valid[missing[i][0]])
         return emit(lexer, missing[i][lexer->eof(lexer) ? 1 : 0]);
-  }
-  if (valid[DOCTYPE_NAME] || valid[DOCTYPE_JUNK])
-    return scan_doctype_word(s, lexer, valid[DOCTYPE_NAME]);
-  if (
-    (valid[DOCTYPE_EXTENSION] || valid[SECOND_ID]) && space(lexer->lookahead)
-  ) {
-    spaces(lexer);
-    if (tag_close(lexer)) return false;
-    return emit(
-      lexer,
-      valid[DOCTYPE_EXTENSION] ? DOCTYPE_EXTENSION : SECOND_ID
-    );
-  }
-  if (valid[SECOND_ID] && !tag_close(lexer)) return emit(lexer, SECOND_ID);
-  if (valid[SYSTEM_VALUE] && is_quote(lexer->lookahead)) {
-    int32_t quote = lexer->lookahead;
-    advance(lexer);
-    if (take(lexer, "about:legacy-compat", false))
-      return (tag_close(lexer) || lexer->lookahead == quote) &&
-        emit(lexer, SYSTEM_VALUE);
-    return lexer->eof(lexer) && emit(lexer, BAD_SYSTEM_PREFIX);
-  }
-  if (valid[ID_NO_GAP] && !space(lexer->lookahead))
-    return emit(lexer, is_quote(lexer->lookahead) ? ID_GAP : ID_NO_GAP);
-  if (
-    (valid[DOCTYPE_TRAILING] || valid[DOCTYPE_UNQUOTED]) &&
-    !word_end(lexer) &&
-    (!valid[DOCTYPE_UNQUOTED] || !is_quote(lexer->lookahead))
-  ) {
-    return faulty_lexeme(
-      s,
-      lexer,
-      valid[DOCTYPE_UNQUOTED] ? DOCTYPE_UNQUOTED : DOCTYPE_TRAILING,
-      0,
-      false
-    );
   }
   if (valid[CDATA_BEGIN]) return scan_cdata(s, lexer);
   if (valid[COMMENT_BEGIN] || valid[COMMENT_RESUME])
@@ -1923,8 +1923,6 @@ static bool scan_token(Scanner *s, TSLexer *lexer, const bool *valid) {
       if (valid[ends[i]]) return emit(lexer, ends[i]);
   }
   if (valid[BOGUS_PI]) return bogus_pi_target(s, lexer);
-  if (valid[SEMICOLON_ABSENT] && lexer->lookahead != ';')
-    return emit(lexer, SEMICOLON_ABSENT);
   if (valid[HAS_ASSIGNMENT]) {
     spaces(lexer);
     return lexer->lookahead == '=' && emit(lexer, HAS_ASSIGNMENT);
@@ -1933,6 +1931,18 @@ static bool scan_token(Scanner *s, TSLexer *lexer, const bool *valid) {
   bool taken = lead_surrogate(lexer->lookahead);
   int32_t c = taken ? take_char(lexer) : lexer->lookahead;
   unsigned problem = eof ? 0 : char_problem(c);
+  if (valid[SEMICOLON_ABSENT] && c != ';' && problem != DECODE_ERROR)
+    return emit(lexer, SEMICOLON_ABSENT);
+  if (
+    valid[DOCTYPE_NAME] ||
+    valid[DOCTYPE_JUNK] ||
+    valid[DOCTYPE_UNQUOTED] ||
+    valid[DOCTYPE_TRAILING]
+  ) {
+    if (space(c) || c == '>') return false;
+    if (!taken) advance(lexer);
+    return scan_doctype(s, lexer, valid, c);
+  }
   if (
     !eof &&
     !space(c) &&

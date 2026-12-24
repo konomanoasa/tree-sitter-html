@@ -107,7 +107,7 @@
     "fields": {
       "issue": {
         "multiple": true,
-        "required": true,
+        "required": false,
         "types": [
           {
             "type": "syntax_issue",
@@ -350,6 +350,10 @@
       "types": [
         {
           "type": "doctype_keyword",
+          "named": true
+        },
+        {
+          "type": "doctype_text",
           "named": true
         }
       ]

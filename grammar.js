@@ -39,7 +39,7 @@ const problems = {
   first_bad_pi: [
     "invalid_syntax",
     "invalid_first_character_of_processing_instruction_target",
-    "processing_target",
+    (_, $) => $.processing_target,
   ],
   control_source: ["invalid_syntax", "control_character_in_input_stream"],
   noncharacter_source: ["invalid_syntax", "noncharacter_in_input_stream"],
@@ -48,16 +48,16 @@ const problems = {
     "unexpected_solidus_in_tag",
     delimiter("/"),
   ],
-  unfinished_open: [
+  unfinished_open: ["incomplete_syntax", "eof_before_tag_name", () => "<"],
+  unfinished_end_open: [
     "incomplete_syntax",
     "eof_before_tag_name",
-    (token, $) =>
-      choice(alias(token, "<"), seq($._unfinished_end_open, "<", "/")),
+    () => seq("<", "/"),
   ],
   invalid_open: [
     "invalid_syntax",
     "invalid_first_character_of_tag_name",
-    delimiter("<"),
+    () => "<",
   ],
   empty_end_name: [
     "invalid_syntax",
@@ -69,7 +69,11 @@ const problems = {
     "invalid_first_character_of_tag_name",
     (token) => seq(token, "<", "/"),
   ],
-  invalid_doctype: ["invalid_syntax", "invalid_doctype_name", "doctype_name"],
+  invalid_doctype: [
+    "invalid_syntax",
+    "invalid_doctype_name",
+    (_, $) => $.doctype_name,
+  ],
   doctype_name_prefix: [
     "incomplete_syntax",
     "invalid_doctype_name",
@@ -78,7 +82,7 @@ const problems = {
   doctype_junk: [
     "invalid_syntax",
     "invalid_sequence_after_doctype_name",
-    "doctype_text",
+    (_, $) => $.doctype_text,
   ],
   doctype_keyword_prefix: [
     "incomplete_syntax",
@@ -88,12 +92,12 @@ const problems = {
   doctype_trailing: [
     "invalid_syntax",
     "unexpected_doctype_content",
-    "doctype_text",
+    (_, $) => $.doctype_text,
   ],
   doctype_unquoted: [
     "invalid_syntax",
     "unquoted_doctype_identifier",
-    "doctype_text",
+    (_, $) => $.doctype_text,
   ],
   id_missing: ["invalid_syntax", "missing_doctype_identifier"],
   id_eof: ["incomplete_syntax", "missing_doctype_identifier"],
@@ -146,7 +150,7 @@ const problems = {
   bad_pi: [
     "invalid_syntax",
     "invalid_processing_instruction_target",
-    "processing_target",
+    (_, $) => $.processing_target,
   ],
   cdata_eof: ["incomplete_syntax", "missing_cdata_close"],
   end_solidus: [
@@ -206,11 +210,17 @@ const problems = {
     "unknown_named_character_reference",
     "reference_name",
   ],
+  missing_end: ["invalid_syntax", "missing_end_tag"],
+  unfinished_element: ["incomplete_syntax", "missing_end_tag"],
   ...numericProblems,
 };
 
 function issue($, name) {
   return field("issue", alias($[`_${name}_issue`], $.syntax_issue));
+}
+// Keep the zero-width marker outside the issue range.
+function markedIssue($, name) {
+  return seq($[`_${name}`], issue($, name));
 }
 function issueRules(name, outcome, reason) {
   return {
@@ -229,21 +239,14 @@ function prefixIssueRules(name, reason) {
     [`_${name}_unfinished`]: ($) => seq($[`_${name}_prefix`], reason($)),
   };
 }
-function textFragments(type) {
-  return ($) =>
-    repeat1(choice(alias($._fragment_text, $[type]), ...sourceProblems($)));
+function splitLexeme($, ...parts) {
+  return choice($._fragment_whole, seq(...parts, $._fragment_end));
 }
-function targetCharacterIssue($) {
-  return choice(...characterProblems($));
+function textFragments($, type) {
+  return repeat1(
+    choice(alias($._fragment_text, $[type]), ...sourceProblems($)),
+  );
 }
-const splitLexemes = {
-  invalid_doctype: textFragments("doctype_name_text"),
-  doctype_junk: textFragments("doctype_text_part"),
-  doctype_trailing: textFragments("doctype_text_part"),
-  doctype_unquoted: textFragments("doctype_text_part"),
-  first_bad_pi: targetCharacterIssue,
-  bad_pi: targetCharacterIssue,
-};
 function problemRules(key, spec) {
   const [outcome, reason, source] = spec;
   const token = `_${key}`;
@@ -252,23 +255,12 @@ function problemRules(key, spec) {
     alias($[source ? inner : token], $[reason]),
   );
   if (!source) return result;
-  const fragments = splitLexemes[key];
-  if (!fragments)
-    return {
-      ...result,
-      [inner]: ($) =>
-        typeof source === "function"
-          ? source($[token], $)
-          : alias($[token], $[source]),
-    };
   return {
     ...result,
-    [inner]: ($) => alias($[`source_${key}`], $[source]),
-    [`source_${key}`]: ($) =>
-      seq(
-        $[token],
-        optional(seq($._fragment_begin, fragments($), $._fragment_end)),
-      ),
+    [inner]: ($) =>
+      typeof source === "function"
+        ? source($[token], $)
+        : alias($[token], $[source]),
   };
 }
 
@@ -277,6 +269,7 @@ function reference($, begin) {
     ";",
     issue($, "semicolon_eof"),
     issue($, "semicolon_absent"),
+    issue($, "decode_error"),
   );
   return seq(
     begin,
@@ -301,6 +294,7 @@ function reference($, begin) {
           ),
           issue($, "digits_eof"),
           issue($, "digits_absent"),
+          issue($, "decode_error"),
         ),
       ),
     ),
@@ -326,6 +320,7 @@ function sectionItems($, ...children) {
     choice(
       contentRun(alias($._space, $.text), $._misc, ...children),
       issue($, "decode_error"),
+      $._undecoded_open,
       issue($, "doctype"),
       issue($, "empty_end_name"),
       issue($, "ignored"),
@@ -349,8 +344,8 @@ function bodyItems($, kind) {
     issue($, "stray"),
     issue($, "ignored"),
     ...sourceProblems($),
-    issue($, "unfinished_open"),
-    issue($, "invalid_open"),
+    $._undecoded_open,
+    $._faulty_open,
   ];
   if (kind === "foreign") nodes.push($.cdata_section);
   if (kind === "table") nodes.push($.implied_tbody, $.implied_colgroup);
@@ -441,6 +436,16 @@ function splitName($, key, ...parts) {
   );
 }
 
+function doctypePart($, gap, missing, part) {
+  return choice(
+    seq(
+      optional(choice($._space, issue($, gap))),
+      choice(part, ...missing.map((key) => issue($, key))),
+    ),
+    seq($._doctype_failure, optional(part)),
+  );
+}
+
 function contents($, kind, written = true) {
   const kindToken = $[`_kind_${kind}`];
   const open = written
@@ -493,9 +498,6 @@ export default grammar({
     $._plan_duplicate,
     $._has_assignment,
     $._foreign_solidus,
-    $._unfinished_end_open,
-    $._missing_end,
-    $._unfinished_element,
 
     $._begin,
     $._raw_text,
@@ -526,11 +528,8 @@ export default grammar({
     $._bogus_eof,
     $._bare_begin,
     $._doctype_open,
-    $._doctype_no_gap,
     $._doctype_name,
-    $._doctype_extension,
-    $._second_id,
-    $._id_no_gap,
+    $._undecided_doctype,
     $._system_value,
     $._bad_system_prefix,
     $._system_keyword,
@@ -547,11 +546,12 @@ export default grammar({
     $._attr_parts,
     $._attr_name_text,
     $._attr_name_end,
+    $._undecoded_begin,
     $._tag_full_name,
     $._tag_parts,
     $._tag_name_text,
     $._tag_name_end,
-    $._fragment_begin,
+    $._fragment_whole,
     $._fragment_text,
     $._fragment_end,
     $._bogus_pi,
@@ -577,6 +577,7 @@ export default grammar({
           choice(
             contentRun(alias($._space, $.text), $._misc),
             issue($, "decode_error"),
+            $._undecoded_open,
             issue($, "empty_end_name"),
           ),
         ),
@@ -604,7 +605,6 @@ export default grammar({
           choice(alias($.explicit_head, $.element), $.implied_head),
         ),
       ),
-
     _body_section: ($) =>
       seq(
         sectionItems($, explicit($, $._late_metadata)),
@@ -626,8 +626,15 @@ export default grammar({
           $.text,
           $.character_reference,
           ...characterProblems($),
-          issue($, "invalid_open"),
-          issue($, "unfinished_open"),
+          $._faulty_open,
+        ),
+      ),
+    _undecoded_open: ($) =>
+      seq($._undecoded_begin, "<", issue($, "decode_error")),
+    _faulty_open: ($) =>
+      choice(
+        ...["unfinished_open", "unfinished_end_open", "invalid_open"].map(
+          (key) => markedIssue($, key),
         ),
       ),
     _misc: ($) =>
@@ -655,10 +662,8 @@ export default grammar({
       matched($, "_matched_group", seq($._group_contents, $._element_end)),
     _group_contents: ($) =>
       choice(contents($, "group", false), contents($, "colgroup", false)),
-
     ...issueRules("doctype", "invalid_syntax", ($) => $.misplaced_doctype),
     misplaced_doctype: ($) => $.doctype,
-
     _child: ($) => explicit($, $._begin),
     _matched: ($) => matched($, "_matched", $.element),
     element: ($) =>
@@ -694,11 +699,9 @@ export default grammar({
       })),
     ),
     ...prefixIssueRules("ignored", ($) => $.unexpected_start_tag),
-
     unexpected_start_tag: ($) => seq($._ignored_start, $.start_tag),
     ...prefixIssueRules("stray", ($) => $.unexpected_end_tag),
     unexpected_end_tag: ($) => alias($.unmatched_tag, $.end_tag),
-
     _start_markup: ($) =>
       seq(
         choice("<", issue($, "resumed_start"), issue($, "resumed_prefix")),
@@ -713,7 +716,6 @@ export default grammar({
         $._end_attributes,
         choice(">", seq(issue($, "end_solidus"), ">"), issue($, "tag_eof")),
       ),
-
     unmatched_tag: ($) => seq($._stray_end, $._end_markup),
     end_tag: ($) => seq($._matched_end, $._end_markup),
     cdata_section: ($) =>
@@ -748,15 +750,16 @@ export default grammar({
           issue($, "declaration_prefix"),
           issue($, "bad_end_open"),
           issue($, "bogus_cdata"),
+          seq("<", choice("/", "!")),
           seq(
             $._bogus_pi_open,
             choice(
-              issue($, "first_bad_pi"),
+              markedIssue($, "first_bad_pi"),
               issue($, "reserved_pi"),
               issue($, "decode_error"),
               seq(
                 field("target", alias($._bogus_pi_target, $.processing_target)),
-                choice(issue($, "bad_pi"), issue($, "decode_error")),
+                choice(markedIssue($, "bad_pi"), issue($, "decode_error")),
               ),
             ),
           ),
@@ -781,22 +784,19 @@ export default grammar({
       repeat1(
         choice(
           $._space,
+          $._undecoded_word,
           issue($, "loose_solidus"),
           alias($._unfinished_solidus, "/"),
         ),
       ),
+    _undecoded_word: ($) =>
+      seq($._undecoded_begin, optional(issue($, "decode_error"))),
     attribute: ($) => attribute($, false, false),
     duplicate_attr: ($) => attribute($, true, false),
     adjacent_attr: ($) => attribute($, false, true),
     adjacent_duplicate: ($) => attribute($, true, true),
     ...prefixIssueRules("duplicate", ($) => $.duplicate_attribute),
     duplicate_attribute: ($) => $.attribute_name,
-    ...issueRules("missing_end", "invalid_syntax", ($) =>
-      alias($._missing_end, $.missing_end_tag),
-    ),
-    ...issueRules("unfinished_element", "incomplete_syntax", ($) =>
-      alias($._unfinished_element, $.missing_end_tag),
-    ),
     attribute_name: ($) =>
       splitName(
         $,
@@ -850,55 +850,76 @@ export default grammar({
         "<",
         "!",
         alias(/doctype/i, $.doctype_keyword),
-        $._doctype_head,
-        optional($._external_declaration),
-        optional($._space),
-        optional(issue($, "doctype_trailing")),
+        doctypePart(
+          $,
+          "doctype_gap",
+          ["doctype_name_eof", "doctype_name_absent"],
+          $._named_doctype,
+        ),
       ),
-    _doctype_head: ($) =>
+    _doctype_separator: ($) =>
+      repeat1(choice($._space, issue($, "decode_error"))),
+    _doctype_failure: ($) =>
       seq(
-        choice($._space, issue($, "doctype_gap"), $._doctype_no_gap),
+        optional($._space),
+        issue($, "decode_error"),
+        optional($._doctype_separator),
+      ),
+    _named_doctype: ($) =>
+      seq(
         choice(
           field("name", alias($._doctype_name, $.doctype_name)),
-          issue($, "invalid_doctype"),
+          seq($._undecided_doctype, field("name", $.doctype_name)),
+          markedIssue($, "invalid_doctype"),
           issue($, "doctype_name_prefix"),
-          issue($, "doctype_name_eof"),
-          issue($, "doctype_name_absent"),
+        ),
+        optional($._doctype_separator),
+        optional($._external_declaration),
+      ),
+    doctype_name: ($) => splitLexeme($, textFragments($, "doctype_name_text")),
+    doctype_text: ($) => splitLexeme($, textFragments($, "doctype_text_part")),
+    _external_declaration: ($) =>
+      choice(
+        seq(
+          alias($._system_keyword, $.doctype_keyword),
+          doctypePart($, "id_gap", ["id_missing", "id_eof"], $._system_operand),
+        ),
+        seq(
+          alias($._public_keyword, $.doctype_keyword),
+          doctypePart($, "id_gap", ["id_missing", "id_eof"], $._public_operand),
+        ),
+        seq(
+          choice(
+            markedIssue($, "doctype_junk"),
+            issue($, "doctype_keyword_prefix"),
+            seq($._undecided_doctype, $.doctype_text),
+          ),
+          optional($._doctype_separator),
         ),
       ),
-    _external_declaration: ($) =>
+    _public_operand: ($) =>
       seq(
-        $._doctype_extension,
-        $._space,
+        choice(issue($, "bad_public"), markedIssue($, "doctype_unquoted")),
+        optional(choice($._doctype_separator, issue($, "id_gap"))),
+        optional($._system_operand),
+      ),
+    _system_operand: ($) =>
+      seq(
         choice(
           seq(
-            alias($._system_keyword, $.doctype_keyword),
-            $._id_space,
-            $._system_operand,
+            $._system_value,
+            field("system_identifier", $.doctype_identifier),
           ),
-          seq(
-            alias($._public_keyword, $.doctype_keyword),
-            $._id_space,
-            $._public_operand,
-            optional(seq($._second_id, $._id_space, $._system_operand)),
-          ),
-          issue($, "doctype_junk"),
-          issue($, "doctype_keyword_prefix"),
+          issue($, "bad_system"),
+          markedIssue($, "doctype_unquoted"),
         ),
-      ),
-    _id_space: ($) => choice($._space, issue($, "id_gap"), $._id_no_gap),
-    _public_operand: ($) => choice(issue($, "bad_public"), $._id_problem),
-    _system_operand: ($) =>
-      choice(
-        seq($._system_value, field("system_identifier", $.doctype_identifier)),
-        issue($, "bad_system"),
-        $._id_problem,
-      ),
-    _id_problem: ($) =>
-      choice(
-        issue($, "id_missing"),
-        issue($, "id_eof"),
-        issue($, "doctype_unquoted"),
+        optional($._doctype_separator),
+        optional(
+          seq(
+            markedIssue($, "doctype_trailing"),
+            optional($._doctype_separator),
+          ),
+        ),
       ),
     ...issueRules(
       "bad_public",
@@ -958,6 +979,7 @@ export default grammar({
       );
       return seq("<", "?", choice(seq($._pi_body, end), issue($, "pi_eof")));
     },
+    processing_target: ($) => splitLexeme($, choice(...characterProblems($))),
     _pi_body: ($) => {
       const data = optional(
         field("data", alias($._pi_data, $.processing_data)),

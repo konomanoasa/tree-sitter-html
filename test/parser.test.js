@@ -292,6 +292,16 @@ test("arbitrary ends respect HTML text, attributes, foreign content and implied 
   }
 });
 
+test("a planned end tag stays paired across undecodable input in a column group", () => {
+  const overflow = `x-${longPrefix}`;
+  const start = `<${overflow}><x-b><table><colgroup><\uD800<template><x-b></colgroup>`;
+  const root = createParser().parse(`${start}</x-b></${overflow}>`).rootNode;
+  assert.ok(!root.hasError);
+  const paired = root.descendantsOfType("element")[1];
+  assert.equal(paired.childForFieldName("end_tag")?.startIndex, start.length);
+  assert.deepEqual(root.descendantsOfType("unexpected_end_tag"), []);
+});
+
 test("refilling a closing plan preserves missing ends at an ancestor and later siblings", () => {
   const depth = 1200;
   const longNameBytes = 256;
