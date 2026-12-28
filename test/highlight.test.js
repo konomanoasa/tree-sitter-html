@@ -180,37 +180,32 @@ test("comment delimiters and recovered markers are captured once per delimiter",
 test("the CLI separates the DOCTYPE keyword and tag delimiters while leaving body text uncolored", () => {
   using runner = createTreeSitter();
   const captures = join(runner.directory, "captures.txt");
-  const config = join(runner.directory, "highlight.json");
   const { valid_captures } = JSON.parse(
     readFileSync(join(root, ".tsqueryrc.json"), "utf8"),
   );
   const names = Object.keys(valid_captures.highlights);
   writeFileSync(captures, `${names.join("\n")}\n`);
   const firstThemeColor = 17;
-  writeFileSync(
-    config,
-    JSON.stringify({
-      "parser-directories": [runner.directory],
-      theme: Object.fromEntries(
-        names.map((name, index) => [name, index + firstThemeColor]),
-      ),
-    }),
+  const config = JSON.parse(readFileSync(runner.configPath, "utf8"));
+  config.theme = Object.fromEntries(
+    names.map((name, index) => [name, index + firstThemeColor]),
   );
+  writeFileSync(runner.configPath, JSON.stringify(config));
   const result = runner.run(
     [
       "highlight",
       "--check",
-      "--grammar-path",
-      ".",
       "--captures-path",
       captures,
       "--config-path",
-      config,
+      runner.configPath,
       "--html",
       "--layout",
       "fragment",
       "--style",
       "classes",
+      "--scope",
+      "text.html",
     ],
     {
       input: "<!DOCTYPE html><p>x</p>\n",
