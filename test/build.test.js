@@ -60,7 +60,7 @@ test("grammar registrations match the supported languages", () => {
     {
       name: "html",
       title: "HTML",
-      scope: "text.html",
+      scope: "text.html.basic",
       path: ".",
       "file-types": ["html"],
       highlights: "queries/highlights.scm",

@@ -205,7 +205,7 @@ test("the CLI separates the DOCTYPE keyword and tag delimiters while leaving bod
       "--style",
       "classes",
       "--scope",
-      "text.html",
+      "text.html.basic",
     ],
     {
       input: "<!DOCTYPE html><p>x</p>\n",
