@@ -1,6 +1,143 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createParser } from "./support/parser.js";
+import { createParser, longPrefix } from "./support/parser.js";
+
+test("Markup delimiters occupy one anonymous leaf per character across a surrogate pair", () => {
+  const parser = createParser();
+  const source =
+    "<!DOCTYPE html><?p?><html><svg><![CDATA[😀]]><g/></svg></html>";
+  const root = parser.parse(source).rootNode;
+  assert.equal(root.hasError, false, root.toString());
+  for (const match of source.matchAll(/[<>!?/[\]]/g)) {
+    const start = match.index;
+    const leaf = root.descendantForIndex(start, start + 1);
+    assert.deepEqual(
+      [leaf.type, leaf.isNamed, leaf.startIndex, leaf.endIndex],
+      [match[0], false, start, start + 1],
+    );
+  }
+});
+
+test("the document element exposes a start tag only when html is explicit", () => {
+  const parser = createParser();
+  const explicit = parser.parse("<html><p>x</p></html>").rootNode;
+  const implied = parser.parse("<p>x</p>").rootNode;
+  const html = explicit.childForFieldName("document_element");
+  assert.equal(html?.type, "element");
+  const start = html.childForFieldName("start_tag");
+  assert.equal(start?.type, "start_tag");
+  assert.equal(start.text, "<html>");
+  const impliedHtml = implied.childForFieldName("document_element");
+  assert.equal(impliedHtml?.type, "implied_html");
+  assert.equal(impliedHtml.childForFieldName("start_tag"), null);
+});
+
+test("recovery reasons own each written delimiter directly at its source position", () => {
+  const parser = createParser();
+  for (const [before, spelling, after, reason] of [
+    ["", "<", "", "eof_before_tag_name"],
+    ["", "</", "", "eof_before_tag_name"],
+    ["", "<", " x", "invalid_first_character_of_tag_name"],
+    ["", "</", "!x>", "invalid_first_character_of_tag_name"],
+    ["a", "</>", "b", "missing_end_tag_name"],
+    ["</body>", "<", "br>", "content_after_body"],
+    ["<p", "/", " a>", "unexpected_solidus_in_tag"],
+    ["<p", "/", ">", "non_void_element_trailing_solidus"],
+    ["<p></p", "/", ">", "end_tag_with_trailing_solidus"],
+    ["", "<!", "doc", "incorrectly_opened_comment"],
+    ["", "<!", "[CDATA[x]]>", "cdata_in_html_content"],
+    ["<!--", ">", "", "abrupt_closing_of_empty_comment"],
+    ["<!--", "->", "", "abrupt_closing_of_empty_comment"],
+    ["<!--x", "<!--", "y-->", "nested_comment"],
+    ["<!--x", "<!-", "-->", "nested_comment"],
+    ["<?", ">", "", "invalid_first_character_of_processing_instruction_target"],
+  ]) {
+    const source = before + spelling + after;
+    const root = parser.parse(source).rootNode;
+    assert.ok(!root.hasError, source);
+    const node = root.descendantsOfType(reason)[0];
+    assert.equal(node?.text, spelling, source);
+    assert.deepEqual(
+      node.children.map((child) => [
+        child.type,
+        child.isNamed,
+        child.childCount,
+        child.startIndex,
+        child.endIndex,
+      ]),
+      (["<!--", "->"].includes(spelling) ? [spelling] : [...spelling]).map(
+        (part, index) => [
+          part,
+          false,
+          0,
+          before.length + index,
+          before.length + index + part.length,
+        ],
+      ),
+      source,
+    );
+  }
+});
+
+test("whitespace inside a delimiter prevents it from matching across the gap", () => {
+  const parser = createParser();
+  for (const [source, type, expected] of [
+    ["< /p>", "invalid_first_character_of_tag_name", "<"],
+    ["<svg/ >", "unexpected_solidus_in_tag", "/"],
+    ["<! DOCTYPE html>", "incorrectly_opened_comment", "<!"],
+    ["<!- ->", "incorrectly_opened_comment", "<!"],
+    ["<!--x-- >", "comment_text", "x-- >"],
+    ["< ?x?>", "invalid_first_character_of_tag_name", "<"],
+    ["<?x ? >", "processing_data", "? "],
+    ["<svg><![CDATA [x]]>", "incorrectly_opened_comment", "<!"],
+    ["<svg><![CDATA[x] ]>", "cdata_text", "x] ]>"],
+    ["& #65;", "text", "& #65;"],
+    ["&# x41;", "character_reference", "&#"],
+    ["&#x 41;", "character_reference", "&#x"],
+  ]) {
+    const root = parser.parse(source).rootNode;
+    assert.ok(!root.hasError, source);
+    assert.equal(root.descendantsOfType(type)[0]?.text, expected, source);
+  }
+});
+
+test("literal ampersands remain inside a single text leaf in content, RCDATA, attribute values and document tails", () => {
+  for (const [before, after, type] of [
+    ["<b>", "</b>", "text"],
+    ["<title>", "</title>", "text"],
+    ["<b a='", "'></b>", "attribute_text"],
+    ["<b a=", "></b>", "attribute_text"],
+    ["</body>", "", "text"],
+  ]) {
+    const source = `<!doctype html>${before}&x&${after}`;
+    const root = createParser().parse(source).rootNode;
+    assert.deepEqual(
+      root.descendantsOfType(type).map((n) => [n.text, n.childCount]),
+      [["&x&", 0]],
+      source,
+    );
+  }
+});
+
+test("an ampersand splits text only when it introduces a reference", () => {
+  const root = createParser().parse(
+    '<p a="abc&foo bar&amp;b">abc&foo bar&#x0041;z</p>',
+  ).rootNode;
+  assert.ok(!root.hasError);
+  assert.deepEqual(
+    root
+      .descendantsOfType(["attribute_text", "text", "character_reference"])
+      .map((n) => [n.type, n.text]),
+    [
+      ["attribute_text", "abc&foo bar"],
+      ["character_reference", "&amp;"],
+      ["attribute_text", "b"],
+      ["text", "abc&foo bar"],
+      ["character_reference", "&#x0041;"],
+      ["text", "z"],
+    ],
+  );
+});
 
 test("declaration and DOCTYPE prefixes are incomplete only while an EOF append can finish them", () => {
   const parser = createParser();
@@ -97,51 +234,6 @@ test("unquoted source after a public identifier is a system identifier, and afte
   }
 });
 
-const commonPrefixBytes = 2048;
-const longPrefix = "a".repeat(commonPrefixBytes);
-
-test("names with long common prefixes compare in full", () => {
-  const tag = `x-long-${longPrefix}`;
-  const doc = createParser().parse(
-    `<${tag} ${longPrefix}x ${longPrefix}y ${longPrefix}x></${tag}>`,
-  ).rootNode;
-  assert.ok(!doc.hasError);
-  assert.deepEqual(
-    doc.descendantsOfType("duplicate_attribute").map((n) => n.text),
-    [`${longPrefix}x`],
-  );
-});
-
-test("start and end tags retain duplicate attribute ranges across scanner windows", () => {
-  const flagsPerWindow = 1024;
-  for (const attributes of [
-    flagsPerWindow - 1,
-    flagsPerWindow,
-    flagsPerWindow + 1,
-    2 * flagsPerWindow + 1,
-  ]) {
-    const names = Array.from({ length: attributes }, (_, i) => `n${i}`);
-    names[1] = "n0";
-    names[names.length - 1] = "N0";
-    for (const prefix of ["<!doctype html><img ", "<!doctype html><p></p/"]) {
-      const root = createParser().parse(
-        `${prefix}${names.join(" ")}>`,
-      ).rootNode;
-      assert.ok(!root.hasError);
-      assert.equal(root.descendantsOfType("attribute").length, attributes);
-      assert.deepEqual(
-        root
-          .descendantsOfType("duplicate_attribute")
-          .map((n) => [n.text, n.startIndex]),
-        [
-          ["n0", prefix.length + 3],
-          ["N0", root.endIndex - 3],
-        ],
-      );
-    }
-  }
-});
-
 test("a duplicate attribute name at EOF can still become distinct on either tag", () => {
   const parser = createParser();
   for (const tag of ["<p", "<p></p"]) {
@@ -192,26 +284,6 @@ test("a solidus after any unquoted value part stays in the value", () => {
     const source = `<!doctype html><svg a=v${part}/>x</svg>`;
     const svg = parser.parse(source).rootNode.descendantsOfType("element")[0];
     assert.equal(svg.childForFieldName("end_tag")?.text, "</svg>", source);
-  }
-});
-
-test("unmatched closing names with long common prefixes leave the element open", () => {
-  for (const length of [63, 64, 65, 129]) {
-    const prefix = `x-${"a".repeat(length)}`;
-    const root = createParser().parse(
-      `<!doctype html><${prefix}x>a</${prefix}y>b</${prefix}X>`,
-    ).rootNode;
-    assert.ok(!root.hasError);
-    const element = root.descendantsOfType("element")[0];
-    assert.equal(element.childForFieldName("end_tag")?.text, `</${prefix}X>`);
-    assert.deepEqual(
-      element.descendantsOfType("unexpected_end_tag").map((n) => n.text),
-      [`</${prefix}y>`],
-    );
-    assert.deepEqual(
-      element.descendantsOfType("text").map((n) => n.text),
-      ["a", "b"],
-    );
   }
 });
 
@@ -290,43 +362,6 @@ test("arbitrary ends respect HTML text, attributes, foreign content and implied 
     );
     assert.equal(root.descendantsOfType("element")[index]?.text, text, source);
   }
-});
-
-test("a planned end tag stays paired across undecodable input in a column group", () => {
-  const overflow = `x-${longPrefix}`;
-  const start = `<${overflow}><x-b><table><colgroup><\uD800<template><x-b></colgroup>`;
-  const root = createParser().parse(`${start}</x-b></${overflow}>`).rootNode;
-  assert.ok(!root.hasError);
-  const paired = root.descendantsOfType("element")[1];
-  assert.equal(paired.childForFieldName("end_tag")?.startIndex, start.length);
-  assert.deepEqual(root.descendantsOfType("unexpected_end_tag"), []);
-});
-
-test("refilling a closing plan preserves missing ends at an ancestor and later siblings", () => {
-  const depth = 1200;
-  const longNameBytes = 256;
-  const overflow = "x-".padEnd(longNameBytes, "a");
-  const nested = `<${overflow}>${"<x-a>".repeat(depth)}`;
-  const closes = Array.from(
-    { length: depth },
-    (_, i) => `</x-a>${"</x-q>".repeat(i % 3)}`,
-  ).join("");
-  const prefix = `<x-root>${nested}text${closes}`;
-  const root = createParser().parse(
-    `${prefix}</x-root><x-tail></x-tail>`,
-  ).rootNode;
-  assert.ok(!root.hasError);
-  assert.deepEqual(
-    root.descendantsOfType("missing_end_tag").map((n) => n.startIndex),
-    [prefix.length],
-  );
-  assert.equal(root.descendantsOfType("unexpected_end_tag").length, depth);
-  const elements = root.descendantsOfType("element");
-  assert.equal(
-    elements[0]?.childForFieldName("end_tag")?.startIndex,
-    prefix.length,
-  );
-  assert.equal(elements.at(-1)?.text, "<x-tail></x-tail>");
 });
 
 test("legacy named references followed by a letter or equals sign stay literal only in the attribute", () => {

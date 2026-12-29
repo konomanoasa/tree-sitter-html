@@ -1,8 +1,10 @@
-import html from "@konomanoasa/tree-sitter-html";
 import Parser from "tree-sitter";
+import language from "../../bindings/node/index.js";
 
 export function createParser() {
   const parser = new Parser();
-  parser.setLanguage(html);
+  parser.setLanguage(language);
   return parser;
 }
+
+export const longPrefix = "a".repeat(2048);

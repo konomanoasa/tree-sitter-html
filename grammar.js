@@ -218,7 +218,6 @@ const problems = {
 function issue($, name) {
   return field("issue", alias($[`_${name}_issue`], $.syntax_issue));
 }
-// Keep the zero-width marker outside the issue range.
 function markedIssue($, name) {
   return seq($[`_${name}`], issue($, name));
 }
