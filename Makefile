@@ -1,5 +1,5 @@
 NAME := tree-sitter-html
-VERSION := 0.7.0
+VERSION := 0.7.1
 DESCRIPTION := Tree-sitter grammar for HTML.
 HOMEPAGE_URL := https://github.com/konomanoasa/tree-sitter-html
 
