@@ -4,7 +4,6 @@
 #include "tree_sitter/alloc.h"
 #include <stddef.h>
 #include <stdint.h>
-#include <stdlib.h>
 #include <string.h>
 
 static bool space(int32_t c) {
@@ -549,12 +548,33 @@ static bool collect_attributes(Attributes *a, TSLexer *lexer, uint32_t limit) {
 static bool same_name(const Name *a, const Name *b) {
   return a->size == b->size && !memcmp(a->bytes, b->bytes, a->size);
 }
-static int compare_names(const void *left, const void *right) {
-  const Name *a = left, *b = right;
-  if (a->size != b->size) return a->size < b->size ? -1 : 1;
-  int order = memcmp(a->bytes, b->bytes, a->size);
-  if (order) return order;
-  return (a->index > b->index) - (a->index < b->index);
+static bool name_before(const Name *a, const Name *b) {
+  if (a->size != b->size) return a->size < b->size;
+  const int order = memcmp(a->bytes, b->bytes, a->size);
+  return order ? order < 0 : a->index < b->index;
+}
+
+static void sift_down(Name *names, size_t count, size_t i) {
+  const Name parent = names[i];
+  while (i < count / 2) {
+    size_t child = 2 * i + 1;
+    if (child + 1 < count && name_before(&names[child], &names[child + 1]))
+      child++;
+    if (!name_before(&parent, &names[child])) break;
+    names[i] = names[child];
+    i = child;
+  }
+  names[i] = parent;
+}
+
+static void sort_names(Name *names, size_t count) {
+  for (size_t i = count / 2; i > 0; i--) sift_down(names, count, i - 1);
+  while (count > 1) {
+    const Name largest = names[0];
+    names[0] = names[--count];
+    names[count] = largest;
+    sift_down(names, count, 0);
+  }
 }
 
 static bool plan_duplicates(Scanner *s, TSLexer *lexer, bool first) {
@@ -563,7 +583,7 @@ static bool plan_duplicates(Scanner *s, TSLexer *lexer, bool first) {
   if (ok && a.count) {
     for (size_t i = 0; i < a.count; i++)
       a.names[i].bytes = a.label.bytes + a.names[i].offset;
-    qsort(a.names, a.count, sizeof(*a.names), compare_names);
+    sort_names(a.names, a.count);
     for (size_t i = 1; i < a.count; i++) {
       uint32_t pos = a.names[i].index;
       if (pos >= s->remaining && same_name(&a.names[i - 1], &a.names[i]))
